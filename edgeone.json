@@ -3,6 +3,16 @@
   "buildCommand": "npm run build",
   "outputDirectory": ".next",
   "nodeVersion": "22.11.0",
+  "caches": [
+    {
+      "source": "/plaza",
+      "cacheTtl": 0
+    },
+    {
+      "source": "/plaza/*",
+      "cacheTtl": 0
+    }
+  ],
   "nodeFunctionsConfig": {
     "maxDuration": 60
   }
