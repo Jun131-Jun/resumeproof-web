@@ -12,6 +12,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // 第三方 PDF worker 静态资源
+    "public/**",
   ]),
 ]);
 

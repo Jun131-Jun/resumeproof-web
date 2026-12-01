@@ -1,69 +1,530 @@
+"use client";
+
 import Image from "next/image";
+import { useRouter } from "next/navigation";
+import { useEffect, useState } from "react";
+import { clearJdDraft, getJdDraft } from "@/lib/jd-draft";
+import { ensureLlmConfig } from "@/lib/llm-config";
+
+const RESULT_KEY = "resumeproof:result";
+const JD_KEY = "resumeproof:jd";
+const MAX_FILE_SIZE = 5 * 1024 * 1024;
+const ACCEPTED_FILES = ".pdf,.doc,.docx,.png,.jpg,.jpeg";
+
+type Side = "resume" | "jd";
+
+type ImageAttachment = {
+  name: string;
+  mime: string;
+  base64: string;
+  previewUrl: string;
+};
+
+async function extractPdfText(file: File): Promise<string> {
+  const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+  pdfjs.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
+
+  const data = new Uint8Array(await file.arrayBuffer());
+  const loadingTask = pdfjs.getDocument({ data });
+  const pdf = await loadingTask.promise;
+
+  try {
+    const pages: string[] = [];
+    for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber += 1) {
+      const page = await pdf.getPage(pageNumber);
+      const content = await page.getTextContent();
+      const pageText = content.items
+        .map((item) =>
+          "str" in item ? item.str + (item.hasEOL ? "\n" : "") : "",
+        )
+        .join("");
+      pages.push(pageText.trim());
+    }
+    return pages.filter(Boolean).join("\n\n");
+  } finally {
+    await loadingTask.destroy();
+  }
+}
+
+async function extractDocxText(file: File): Promise<string> {
+  const mammoth = await import("mammoth");
+  const result = await mammoth.extractRawText({
+    arrayBuffer: await file.arrayBuffer(),
+  });
+  return result.value;
+}
+
+function readImageFile(file: File): Promise<ImageAttachment> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === "string" ? reader.result : "";
+      const base64 = dataUrl.split(",")[1] ?? "";
+      if (!base64) {
+        reject(new Error("图片读取失败，请重试。"));
+        return;
+      }
+      resolve({
+        name: file.name,
+        mime: file.type || "image/jpeg",
+        base64,
+        previewUrl: dataUrl,
+      });
+    };
+    reader.onerror = () => reject(new Error("图片读取失败，请重试。"));
+    reader.readAsDataURL(file);
+  });
+}
 
 export default function Home() {
+  const router = useRouter();
+  const [resume, setResume] = useState("");
+  const [jd, setJd] = useState(() => getJdDraft());
+  const [resumeImage, setResumeImage] = useState<ImageAttachment | null>(null);
+  const [jdImage, setJdImage] = useState<ImageAttachment | null>(null);
+  const [resumeBusy, setResumeBusy] = useState(false);
+  const [jdBusy, setJdBusy] = useState(false);
+  const [resumeFileError, setResumeFileError] = useState<string | null>(null);
+  const [jdFileError, setJdFileError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    clearJdDraft();
+  }, []);
+
+  const hasResume = resume.trim().length > 0 || resumeImage !== null;
+  const hasJd = jd.trim().length > 0 || jdImage !== null;
+  const canSubmit =
+    hasResume && hasJd && !loading && !resumeBusy && !jdBusy;
+
+  async function handleFile(side: Side, file: File) {
+    const setFileError = side === "resume" ? setResumeFileError : setJdFileError;
+    const setBusy = side === "resume" ? setResumeBusy : setJdBusy;
+    setFileError(null);
+
+    if (file.size > MAX_FILE_SIZE) {
+      setFileError(`「${file.name}」超过 5MB，请压缩后重试。`);
+      return;
+    }
+
+    const extension = file.name.split(".").pop()?.toLowerCase() ?? "";
+
+    if (["png", "jpg", "jpeg"].includes(extension)) {
+      try {
+        const image = await readImageFile(file);
+        if (side === "resume") {
+          setResumeImage(image);
+        } else {
+          setJdImage(image);
+        }
+      } catch (err) {
+        setFileError(err instanceof Error ? err.message : "图片读取失败，请重试。");
+      }
+      return;
+    }
+
+    if (extension === "doc") {
+      setFileError("暂不支持旧版 .doc 格式，请另存为 .docx 后上传。");
+      return;
+    }
+
+    if (extension !== "pdf" && extension !== "docx") {
+      setFileError("仅支持 PDF、Word（.docx）以及 PNG / JPG 图片。");
+      return;
+    }
+
+    setBusy(true);
+    try {
+      const text =
+        extension === "pdf"
+          ? await extractPdfText(file)
+          : await extractDocxText(file);
+
+      if (!text.trim()) {
+        throw new Error(
+          extension === "pdf"
+            ? "未能从 PDF 中提取到文字，可能是扫描件，请改用图片上传。"
+            : "未能从 Word 文档中提取到文字。",
+        );
+      }
+
+      if (side === "resume") {
+        setResume(text.trim());
+        setResumeImage(null);
+      } else {
+        setJd(text.trim());
+        setJdImage(null);
+      }
+    } catch (err) {
+      setFileError(
+        err instanceof Error
+          ? err.message
+          : "文件解析失败，请重试或直接粘贴文本。",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleAnalyze() {
+    if (!canSubmit) return;
+
+    const llmConfig = ensureLlmConfig();
+    if (!llmConfig) {
+      setError("请先配置模型 API");
+      return;
+    }
+
+    setLoading(true);
+    setError(null);
+
+    try {
+      const response = await fetch("/api/analyze", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          resume,
+          jd,
+          resumeImage: resumeImage?.base64,
+          resumeImageType: resumeImage?.mime,
+          jdImage: jdImage?.base64,
+          jdImageType: jdImage?.mime,
+          llmConfig,
+        }),
+      });
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data?.error ?? "分析失败，请稍后重试");
+      }
+
+      sessionStorage.setItem(RESULT_KEY, JSON.stringify(data));
+      sessionStorage.setItem(JD_KEY, jd);
+      router.push("/result");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "分析失败，请稍后重试");
+      setLoading(false);
+    }
+  }
+
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert h-5 w-[100px]"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the{" "}
-            <code className="rounded bg-black/[.06] px-1.5 py-0.5 font-mono text-[0.9em] dark:bg-white/[.08]">
-              page.tsx
-            </code>{" "}
-            file.
+    <div className="relative flex flex-1 flex-col overflow-hidden">
+      <div aria-hidden className="pointer-events-none absolute inset-0 -z-10">
+        <div className="absolute -top-48 left-1/2 h-[460px] w-[760px] -translate-x-1/2 rounded-full bg-emerald-200/40 blur-3xl" />
+        <div className="absolute -bottom-24 -right-24 h-[340px] w-[440px] rounded-full bg-sky-200/40 blur-3xl" />
+      </div>
+
+      <main className="mx-auto w-full max-w-6xl flex-1 px-6 pb-16">
+        <section className="mx-auto max-w-2xl pt-10 text-center sm:pt-16">
+          <span className="inline-flex items-center gap-2 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-700">
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+            投递前的一次预演
+          </span>
+          <h1 className="mt-5 text-4xl font-semibold leading-tight tracking-tight text-slate-900 sm:text-5xl">
+            让简历先过一遍
+            <br className="sm:hidden" />{" "}
+            <span className="bg-gradient-to-r from-emerald-600 to-teal-500 bg-clip-text text-transparent">
+              面试官的眼睛
+            </span>
           </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
+          <p className="mx-auto mt-4 max-w-xl text-[15px] leading-7 text-slate-500">
+            粘贴简历与目标岗位 JD，或上传 PDF / Word / 图片，ResumeProof
+            会给出匹配度评分、命中要点与可执行的修改建议。
           </p>
-        </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert h-[14px] w-4"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={14}
+        </section>
+
+        <section className="mx-auto mt-10 max-w-5xl rounded-xl border border-slate-200 bg-white p-4 shadow-sm transition-all duration-200 hover:shadow-md sm:p-6">
+          <div className="grid gap-4 lg:grid-cols-2">
+            <InputPanel
+              uploadId="resume-file"
+              icon={<DocumentIcon />}
+              label="我的简历"
+              hint="教育背景、工作 / 项目经历、技能栈"
+              placeholder={
+                "把简历全文粘贴到这里，或上传文件自动提取。例如：\n· 2022-2025 某公司 前端工程师\n· 主导重构核心交易页，首屏耗时降低 40%……"
+              }
+              value={resume}
+              onChange={setResume}
+              image={resumeImage}
+              busy={resumeBusy}
+              fileError={resumeFileError}
+              onFile={(file) => handleFile("resume", file)}
+              onRemoveImage={() => {
+                setResumeImage(null);
+                setResumeFileError(null);
+              }}
             />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
-        </div>
+            <InputPanel
+              uploadId="jd-file"
+              icon={<BriefcaseIcon />}
+              label="目标岗位 JD"
+              hint="职责描述、任职要求、加分项"
+              placeholder={
+                "把岗位 JD 粘贴到这里，或上传文件自动提取。例如：\n· 负责招聘业务前端开发\n· 熟悉 React / TypeScript，有性能优化经验……"
+              }
+              value={jd}
+              onChange={setJd}
+              image={jdImage}
+              busy={jdBusy}
+              fileError={jdFileError}
+              onFile={(file) => handleFile("jd", file)}
+              onRemoveImage={() => {
+                setJdImage(null);
+                setJdFileError(null);
+              }}
+            />
+          </div>
+
+          <div className="mt-5 flex flex-col items-center gap-3 border-t border-slate-100 pt-5">
+            <button
+              type="button"
+              onClick={handleAnalyze}
+              disabled={!canSubmit}
+              className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-lg bg-slate-900 px-10 text-sm font-medium text-white transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:bg-slate-300 sm:w-auto"
+            >
+              {loading ? (
+                <>
+                  <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/40 border-t-white" />
+                  正在分析…
+                </>
+              ) : (
+                <>
+                  开始分析
+                  <ArrowIcon />
+                </>
+              )}
+            </button>
+            <p className="text-xs text-slate-400">
+              内容仅用于本次分析，不会保存在服务器。
+            </p>
+          </div>
+
+          {error && (
+            <p className="mt-3 rounded-xl bg-rose-50 px-4 py-2.5 text-sm text-rose-600">
+              {error}
+            </p>
+          )}
+        </section>
       </main>
+
+      <footer className="border-t border-slate-200/70 py-6 text-center text-xs text-slate-400">
+        ResumeProof · 让每一次投递更有把握
+      </footer>
     </div>
+  );
+}
+
+function InputPanel({
+  uploadId,
+  icon,
+  label,
+  hint,
+  placeholder,
+  value,
+  onChange,
+  image,
+  busy,
+  fileError,
+  onFile,
+  onRemoveImage,
+}: {
+  uploadId: string;
+  icon: React.ReactNode;
+  label: string;
+  hint: string;
+  placeholder: string;
+  value: string;
+  onChange: (value: string) => void;
+  image: ImageAttachment | null;
+  busy: boolean;
+  fileError: string | null;
+  onFile: (file: File) => void;
+  onRemoveImage: () => void;
+}) {
+  const [dragging, setDragging] = useState(false);
+
+  return (
+    <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-4 transition focus-within:border-emerald-300 focus-within:bg-white focus-within:shadow-sm">
+      <div className="mb-3 flex items-start justify-between gap-3">
+        <div className="flex items-center gap-2.5">
+          <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-white text-emerald-600 ring-1 ring-slate-200">
+            {icon}
+          </span>
+          <div>
+            <p className="text-sm font-semibold text-slate-900">{label}</p>
+            <p className="text-[11px] text-slate-400">{hint}</p>
+          </div>
+        </div>
+        <span className="text-[11px] tabular-nums text-slate-400">
+          {image ? "1 张图 · " : ""}
+          {value.length} 字
+        </span>
+      </div>
+
+      <div
+        onDragOver={(event) => {
+          event.preventDefault();
+          if (!busy) setDragging(true);
+        }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={(event) => {
+          event.preventDefault();
+          setDragging(false);
+          if (busy) return;
+          const file = event.dataTransfer.files?.[0];
+          if (file) onFile(file);
+        }}
+        className={`mb-3 rounded-xl border border-dashed px-3 py-2.5 transition ${
+          dragging
+            ? "border-emerald-400 bg-emerald-50"
+            : "border-slate-300 bg-white/60"
+        }`}
+      >
+        <input
+          id={uploadId}
+          type="file"
+          accept={ACCEPTED_FILES}
+          className="sr-only"
+          disabled={busy}
+          onChange={(event) => {
+            const file = event.target.files?.[0];
+            if (file) onFile(file);
+            event.target.value = "";
+          }}
+        />
+        <label
+          htmlFor={uploadId}
+          className={`flex items-center gap-2.5 ${busy ? "cursor-wait" : "cursor-pointer"}`}
+        >
+          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-500">
+            {busy ? (
+              <span className="h-4 w-4 animate-spin rounded-full border-2 border-slate-300 border-t-slate-600" />
+            ) : (
+              <PaperclipIcon />
+            )}
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block text-xs font-medium text-slate-700">
+              {busy ? "正在解析文件…" : "点击上传，或将文件拖到这里"}
+            </span>
+            <span className="mt-0.5 block text-[11px] text-slate-400">
+              PDF / Word (.docx) / PNG / JPG，单个文件 ≤ 5MB
+            </span>
+          </span>
+        </label>
+      </div>
+
+      {fileError && (
+        <p className="mb-3 rounded-lg bg-rose-50 px-2.5 py-1.5 text-[11px] leading-5 text-rose-600">
+          {fileError}
+        </p>
+      )}
+
+      {image && (
+        <div className="mb-3 flex items-center gap-3 rounded-xl border border-emerald-200 bg-emerald-50/60 p-2.5">
+          <Image
+            src={image.previewUrl}
+            alt={`${label}缩略图`}
+            width={48}
+            height={48}
+            unoptimized
+            className="h-12 w-12 rounded-lg object-cover ring-1 ring-emerald-200"
+          />
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-xs font-medium text-slate-800">
+              {image.name}
+            </p>
+            <p className="mt-0.5 text-[11px] text-emerald-700">
+              图片已上传，将自动识别
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onRemoveImage}
+            className="shrink-0 rounded-full px-2 py-1 text-[11px] font-medium text-slate-500 transition hover:bg-white hover:text-slate-800"
+          >
+            移除
+          </button>
+        </div>
+      )}
+
+      <textarea
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        placeholder={placeholder}
+        className="min-h-[200px] w-full resize-y rounded-lg border-0 bg-slate-50 p-3.5 text-sm leading-6 text-slate-800 outline-none transition placeholder:text-slate-400 focus:bg-white focus:ring-4 focus:ring-emerald-500/10"
+      />
+    </div>
+  );
+}
+
+function DocumentIcon() {
+  return (
+    <svg
+      aria-hidden
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className="h-4 w-4"
+    >
+      <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" />
+      <path d="M14 3v5h5M9 13h6M9 17h4" />
+    </svg>
+  );
+}
+
+function BriefcaseIcon() {
+  return (
+    <svg
+      aria-hidden
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className="h-4 w-4"
+    >
+      <rect x="3" y="7" width="18" height="13" rx="2" />
+      <path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2M3 12h18" />
+    </svg>
+  );
+}
+
+function PaperclipIcon() {
+  return (
+    <svg
+      aria-hidden
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className="h-4 w-4"
+    >
+      <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+    </svg>
+  );
+}
+
+function ArrowIcon() {
+  return (
+    <svg
+      aria-hidden
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className="h-4 w-4"
+    >
+      <path d="M5 12h14M13 6l6 6-6 6" />
+    </svg>
   );
 }
