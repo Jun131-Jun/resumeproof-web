@@ -10,6 +10,8 @@ import {
   type FormEvent,
 } from "react";
 import { Trash2 } from "lucide-react";
+import { toast } from "sonner";
+import { fetchJson } from "@/lib/fetch-json";
 import { setJdDraft } from "@/lib/jd-draft";
 import { ensureLlmConfig } from "@/lib/llm-config";
 import type {
@@ -41,16 +43,6 @@ export default function DashboardPage() {
   const [showAdd, setShowAdd] = useState(false);
   const [showReflux, setShowReflux] = useState(false);
   const [showDiagnosis, setShowDiagnosis] = useState(false);
-  const [toast, setToast] = useState<{
-    type: "success" | "error";
-    message: string;
-  } | null>(null);
-
-  useEffect(() => {
-    if (!toast) return;
-    const timer = setTimeout(() => setToast(null), 4000);
-    return () => clearTimeout(timer);
-  }, [toast]);
 
   const total = records.length;
   const interviewed = records.filter(
@@ -225,14 +217,11 @@ export default function DashboardPage() {
         <RefluxModal
           records={records}
           onClose={() => setShowReflux(false)}
-          onError={(message) => setToast({ type: "error", message })}
+          onError={(message) => toast.error(message)}
           onSuccess={({ company, position, questions }) => {
             addQuestions(company, position, questions);
             setShowReflux(false);
-            setToast({
-              type: "success",
-              message: `已加入题库，共 ${questions.length} 道题`,
-            });
+            toast.success(`已加入题库，共 ${questions.length} 道题`);
           }}
         />
       )}
@@ -242,16 +231,6 @@ export default function DashboardPage() {
           records={staleRecords}
           onClose={() => setShowDiagnosis(false)}
         />
-      )}
-
-      {toast && (
-        <div
-          className={`fixed bottom-6 left-1/2 z-[60] -translate-x-1/2 rounded-full px-5 py-2.5 text-sm font-medium text-white shadow-lg ${
-            toast.type === "error" ? "bg-rose-600" : "bg-slate-900"
-          }`}
-        >
-          {toast.message}
-        </div>
       )}
     </div>
   );
@@ -557,33 +536,11 @@ function RefluxModal({
 
     setLoading(true);
     try {
-      const response = await fetch("/api/reflux", {
+      const payload = await fetchJson<Record<string, unknown>>("/api/reflux", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ interviewNotes: notes, llmConfig }),
       });
-
-      let data: unknown;
-      try {
-        data = await response.json();
-      } catch {
-        onError("解析失败，请检查格式");
-        return;
-      }
-
-      const payload =
-        typeof data === "object" && data !== null
-          ? (data as Record<string, unknown>)
-          : {};
-
-      if (!response.ok) {
-        onError(
-          typeof payload.error === "string"
-            ? payload.error
-            : "解析失败，请检查格式",
-        );
-        return;
-      }
 
       const questions = Array.isArray(payload.questions)
         ? (payload.questions as RefluxQuestion[])
@@ -594,8 +551,8 @@ function RefluxModal({
       }
 
       onSuccess({ company, position, questions });
-    } catch {
-      onError("解析失败，请检查格式");
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "解析失败，请检查格式");
     } finally {
       setLoading(false);
     }
@@ -741,27 +698,25 @@ function DiagnosisModal({
     setReport(null);
 
     try {
-      const response = await fetch("/api/timeline-diagnose", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          records: records.map((record) => ({
-            company: record.company,
-            position: record.position,
-            status: record.status,
-            lastUpdated: record.lastUpdated,
-            history: record.history,
-          })),
-          llmConfig,
-        }),
-      });
-      const json = await response.json();
+      const diagnosis = await fetchJson<TimelineDiagnosis>(
+        "/api/timeline-diagnose",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            records: records.map((record) => ({
+              company: record.company,
+              position: record.position,
+              status: record.status,
+              lastUpdated: record.lastUpdated,
+              history: record.history,
+            })),
+            llmConfig,
+          }),
+        },
+      );
 
-      if (!response.ok) {
-        throw new Error(json?.error ?? "诊断报告生成失败，请稍后重试");
-      }
-
-      setReport(json as TimelineDiagnosis);
+      setReport(diagnosis);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "诊断报告生成失败，请稍后重试",

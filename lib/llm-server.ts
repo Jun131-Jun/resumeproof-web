@@ -105,20 +105,45 @@ export async function createJsonCompletion(
 
 /** 用正则提取 JSON，兼容模型输出前后夹带解释文字或代码块的情况 */
 export function extractJsonObject(content: string): Record<string, unknown> {
-  const cleaned = content
-    .trim()
-    .replace(/^```(?:json)?\s*/i, "")
-    .replace(/```$/, "")
-    .trim();
-
-  const match = cleaned.match(/\{[\s\S]*\}/);
+  const rawText = typeof content === "string" ? content : "";
+  const match = rawText.match(/\{[\s\S]*\}/);
   if (!match) {
-    throw new Error("模型未返回 JSON 结构");
+    throw new Error("大模型返回格式错误，未找到 JSON");
   }
 
-  const parsed: unknown = JSON.parse(match[0]);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(match[0]);
+  } catch {
+    throw new Error("大模型返回格式错误，JSON 解析失败");
+  }
+
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    throw new Error("模型返回的不是 JSON 对象");
+    throw new Error("大模型返回的不是 JSON 对象");
   }
   return parsed as Record<string, unknown>;
+}
+
+/**
+ * 所有大模型 API 的统一兜底：无论发生什么异常，都返回 JSON，
+ * 避免平台在 5xx 时替换成 HTML 错误页导致前端解析失败。
+ */
+export function llmErrorResponse(
+  error: unknown,
+  scope: string,
+  fallback = "服务器处理超时或异常",
+): Response {
+  console.error(`[${scope}] 大模型调用失败:`, error);
+
+  const raw =
+    error instanceof Error
+      ? error.message
+      : typeof error === "string"
+        ? error
+        : "";
+  const message =
+    raw.replace(/sk-[A-Za-z0-9_-]{8,}/g, "sk-***").trim().slice(0, 300) ||
+    fallback;
+
+  return Response.json({ error: message }, { status: 500 });
 }

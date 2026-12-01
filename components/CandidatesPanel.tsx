@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ensureLlmConfig } from "@/lib/llm-config";
+import { fetchJson } from "@/lib/fetch-json";
 import type { CandidateProject, CandidatesResult } from "@/lib/types";
 import { usePassedProjects } from "@/lib/usePassedProjects";
 
@@ -76,7 +77,7 @@ export default function CandidatesPanel({
       );
 
       try {
-        const response = await fetch("/api/candidates", {
+        const result = await fetchJson<CandidatesResult>("/api/candidates", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -87,13 +88,6 @@ export default function CandidatesPanel({
             llmConfig,
           }),
         });
-        const json = await response.json();
-
-        if (!response.ok) {
-          throw new Error(json?.error ?? "候选项目生成失败，请稍后重试");
-        }
-
-        const result = json as CandidatesResult;
         setCandidates(result.candidates);
         rejectedRef.current = rejectedList;
       } catch (err) {

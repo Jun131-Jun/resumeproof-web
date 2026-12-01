@@ -2,10 +2,13 @@
 
 import Link from "next/link";
 import { useSyncExternalStore, useState } from "react";
+import { motion } from "framer-motion";
 import CandidatesPanel from "@/components/CandidatesPanel";
+import DimensionRadar from "@/components/DimensionRadar";
 import DrillRoom from "@/components/DrillRoom";
 import FactCardPanel from "@/components/FactCardPanel";
 import ProjectTrainingPanel from "@/components/ProjectTrainingPanel";
+import { Progress } from "@/components/ui/progress";
 import ReversePanel from "@/components/ReversePanel";
 import { DIMENSIONS } from "@/lib/dimensions";
 import type {
@@ -17,7 +20,7 @@ import type {
 const RESULT_KEY = "resumeproof:result";
 const JD_KEY = "resumeproof:jd";
 const CARD =
-  "rounded-xl border border-slate-200 bg-white p-6 shadow-sm transition-all duration-200 hover:shadow-md";
+  "min-w-0 rounded-xl border border-slate-200 bg-white p-4 shadow-sm transition-all duration-200 hover:border-emerald-200/70 hover:shadow-[0_0_0_1px_rgba(16,185,129,0.12),0_18px_40px_-24px_rgba(15,23,42,0.3)] sm:p-6";
 
 type ReportSnapshot = AnalysisReport | null | undefined;
 
@@ -231,13 +234,13 @@ export default function ResultPage() {
 
   return (
     <div className="flex-1 bg-slate-50">
-      <main className="mx-auto w-full max-w-5xl px-6 pb-16">
+      <main className="mx-auto w-full max-w-5xl px-4 pb-16 sm:px-6">
         <div className="flex flex-wrap items-end justify-between gap-4 pt-8">
           <div>
             <p className="text-xs font-medium tracking-widest text-emerald-600">
               分析完成
             </p>
-            <h1 className="mt-2 text-3xl font-semibold tracking-tight text-slate-900">
+            <h1 className="mt-2 text-2xl font-semibold tracking-tight text-slate-900 sm:text-3xl">
               这份简历的匹配情况
             </h1>
           </div>
@@ -452,7 +455,11 @@ function ProjectCard({
   const triggers = Array.isArray(project.triggers) ? project.triggers : [];
 
   return (
-    <section className={CARD}>
+    <motion.section
+      className={CARD}
+      whileHover={{ y: -2, scale: 1.006 }}
+      transition={{ type: "spring", stiffness: 260, damping: 24 }}
+    >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <h3 className="text-base font-semibold text-slate-900">
@@ -469,7 +476,7 @@ function ProjectCard({
             {statusText || "未知状态"}
           </span>
           <span
-            className={`text-2xl font-semibold tabular-nums ${matchTone(matchPercentage)}`}
+            className={`text-xl font-semibold tabular-nums sm:text-2xl ${matchTone(matchPercentage)}`}
           >
             {matchPercentage}%
           </span>
@@ -477,22 +484,24 @@ function ProjectCard({
       </div>
 
       <div className="mt-4">
-        <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100">
-          <div
-            className={`h-full rounded-full transition-all duration-300 ${matchBarTone(matchPercentage)}`}
-            style={{ width: `${Math.min(100, Math.max(0, matchPercentage))}%` }}
-          />
-        </div>
+        <Progress
+          value={matchPercentage}
+          className="h-2"
+          indicatorClassName={matchBarTone(matchPercentage)}
+        />
       </div>
 
-      <div className="mt-5 grid gap-3 sm:grid-cols-2">
-        {DIMENSIONS.map((dimension) => (
-          <DimensionBar
-            key={dimension.key}
-            label={dimension.label}
-            score={project.scores[dimension.key]}
-          />
-        ))}
+      <div className="mt-4 grid items-center gap-4 sm:grid-cols-2">
+        <DimensionRadar scores={project.scores} />
+        <div className="space-y-2.5">
+          {DIMENSIONS.map((dimension) => (
+            <DimensionBar
+              key={dimension.key}
+              label={dimension.label}
+              score={project.scores[dimension.key]}
+            />
+          ))}
+        </div>
       </div>
 
       {triggers.length > 0 && (
@@ -504,7 +513,7 @@ function ProjectCard({
         </div>
       )}
 
-      <p className="mt-4 text-[13px] leading-6 text-slate-500">
+      <p className="mt-4 break-words text-[13px] leading-6 text-slate-500">
         {project.status_reason}
       </p>
 
@@ -517,7 +526,7 @@ function ProjectCard({
       )}
 
       <details className="mt-3">
-        <summary className="cursor-pointer text-xs font-medium text-slate-400 transition hover:text-zinc-700">
+        <summary className="cursor-pointer text-xs font-medium text-slate-400 transition hover:text-slate-700">
           查看七维评分理由
         </summary>
         <ul className="mt-2 space-y-1.5">
@@ -584,7 +593,7 @@ function ProjectCard({
           )}
         </div>
       </div>
-    </section>
+    </motion.section>
   );
 }
 
@@ -597,17 +606,16 @@ function DimensionBar({ label, score }: { label: string; score: number }) {
         : "bg-rose-400";
 
   return (
-    <div>
-      <div className="flex items-center justify-between text-[11px]">
-        <span className="text-slate-500">{label}</span>
-        <span className="tabular-nums text-slate-500">{score} / 5</span>
-      </div>
-      <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-slate-100">
-        <div
-          className={`h-full rounded-full ${tone}`}
-          style={{ width: `${(Math.min(5, Math.max(0, score)) / 5) * 100}%` }}
-        />
-      </div>
+    <div className="flex items-center gap-2">
+      <span className="w-20 shrink-0 text-[11px] text-slate-500">{label}</span>
+      <Progress
+        value={(Math.min(5, Math.max(0, score)) / 5) * 100}
+        className="h-1.5 flex-1"
+        indicatorClassName={tone}
+      />
+      <span className="w-8 shrink-0 text-right text-[11px] tabular-nums text-slate-500">
+        {score}/5
+      </span>
     </div>
   );
 }

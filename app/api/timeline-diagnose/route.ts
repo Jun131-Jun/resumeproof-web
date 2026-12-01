@@ -3,6 +3,7 @@ import {
   createJsonCompletion,
   createLlmClient,
   extractJsonObject,
+  llmErrorResponse,
   resolveLlmConfig,
 } from "@/lib/llm-server";
 
@@ -145,13 +146,6 @@ export async function POST(request: Request) {
     const content = completion.choices[0]?.message?.content ?? "";
     return Response.json(normalize(extractJsonObject(content)));
   } catch (error) {
-    console.error("[timeline-diagnose] 大模型调用失败:", error);
-    return Response.json(
-      {
-        error:
-          "模型调用失败，请检查 API Key / Base URL / 模型名称配置",
-      },
-      { status: 502 },
-    );
+    return llmErrorResponse(error, "timeline-diagnose");
   }
 }

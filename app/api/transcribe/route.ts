@@ -1,4 +1,8 @@
-import { createLlmClient, resolveLlmConfig } from "@/lib/llm-server";
+import {
+  createLlmClient,
+  llmErrorResponse,
+  resolveLlmConfig,
+} from "@/lib/llm-server";
 
 const MAX_AUDIO_SIZE = 25 * 1024 * 1024;
 
@@ -79,6 +83,6 @@ export async function POST(request: Request) {
       );
     }
 
-    return Response.json({ error: "语音识别失败，请稍后重试" }, { status: 502 });
+    return llmErrorResponse(error, "transcribe", "语音识别失败，请稍后重试");
   }
 }

@@ -8,6 +8,8 @@ import {
   useSyncExternalStore,
 } from "react";
 import { ensureLlmConfig } from "@/lib/llm-config";
+import { fetchJson } from "@/lib/fetch-json";
+import { toast } from "sonner";
 import type {
   DrillChatMessage,
   DrillEvaluation,
@@ -17,6 +19,16 @@ import type {
 } from "@/lib/types";
 
 const LEVELS = ["L1", "L2", "L3", "L4", "L5", "L6", "L7"] as const;
+
+const LEVEL_LABELS = [
+  "基础确认",
+  "动作拆解",
+  "取舍",
+  "规模与边界",
+  "异常故障",
+  "反事实",
+  "元认知",
+];
 
 const SCORE_LABELS: { key: keyof DrillScores; label: string }[] = [
   { key: "structure", label: "结构完整性" },
@@ -123,9 +135,9 @@ export default function DrillRoom({
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [transcribing, setTranscribing] = useState(false);
   const [voiceMeta, setVoiceMeta] = useState<VoiceMeta | null>(null);
-  const [voiceToast, setVoiceToast] = useState<string | null>(null);
   const [voiceEngine, setVoiceEngine] = useState<"cloud" | "native">("cloud");
   const [nativeListening, setNativeListening] = useState(false);
+  const [viewportHeight, setViewportHeight] = useState<number | null>(null);
   const canRecord = useSyncExternalStore(
     subscribeNoop,
     getCanRecord,
@@ -149,10 +161,12 @@ export default function DrillRoom({
   const speechRef = useRef<SpeechRecognitionLike | null>(null);
 
   useEffect(() => {
-    if (!voiceToast) return;
-    const timer = setTimeout(() => setVoiceToast(null), 4000);
-    return () => clearTimeout(timer);
-  }, [voiceToast]);
+    const viewport = window.visualViewport;
+    if (!viewport) return;
+    const handleResize = () => setViewportHeight(viewport.height);
+    viewport.addEventListener("resize", handleResize);
+    return () => viewport.removeEventListener("resize", handleResize);
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -202,7 +216,7 @@ export default function DrillRoom({
       setError(null);
 
       try {
-        const response = await fetch("/api/drill", {
+        const result = await fetchJson<DrillResult>("/api/drill", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -213,13 +227,6 @@ export default function DrillRoom({
             llmConfig,
           }),
         });
-        const data = await response.json();
-
-        if (!response.ok) {
-          throw new Error(data?.error ?? "请求失败，请稍后重试");
-        }
-
-        const result = data as DrillResult;
         setMessages([
           ...history,
           { role: "assistant", content: JSON.stringify(result) },
@@ -274,18 +281,18 @@ export default function DrillRoom({
   function fallbackToNative(message: string) {
     if (getSpeechRecognition()) {
       setVoiceEngine("native");
-      setVoiceToast(
+      toast.error(
         "云端识别不可用，已切换为浏览器原生识别，请再次点击麦克风",
       );
       return;
     }
-    setVoiceToast(message);
+    toast.error(message);
   }
 
   async function transcribeAudio(blob: Blob, duration: number) {
     const llmConfig = ensureLlmConfig();
     if (!llmConfig) {
-      setVoiceToast("请先配置模型 API");
+      toast.error("请先配置模型 API");
       return;
     }
 
@@ -328,7 +335,7 @@ export default function DrillRoom({
 
       const text = typeof payload.text === "string" ? payload.text.trim() : "";
       if (!text) {
-        setVoiceToast("没有识别到语音内容，请重试");
+        toast.error("没有识别到语音内容，请重试");
         return;
       }
 
@@ -406,7 +413,7 @@ export default function DrillRoom({
       streamRef.current = null;
       mediaRecorderRef.current = null;
       setRecording(false);
-      setVoiceToast("无法访问麦克风，请检查浏览器权限");
+      toast.error("无法访问麦克风，请检查浏览器权限");
     }
   }
 
@@ -424,7 +431,7 @@ export default function DrillRoom({
   function startNativeRecognition() {
     const Recognition = getSpeechRecognition();
     if (!Recognition) {
-      setVoiceToast("当前浏览器不支持语音识别，请使用文字输入");
+      toast.error("当前浏览器不支持语音识别，请使用文字输入");
       return;
     }
     if (nativeListening) return;
@@ -458,7 +465,7 @@ export default function DrillRoom({
         if (event.error === "aborted") return;
         setNativeListening(false);
         speechRef.current = null;
-        setVoiceToast(
+        toast.error(
           event.error === "not-allowed"
             ? "无法访问麦克风，请检查浏览器权限"
             : "浏览器原生识别失败，请重试或使用文字输入",
@@ -476,7 +483,7 @@ export default function DrillRoom({
     } catch {
       speechRef.current = null;
       setNativeListening(false);
-      setVoiceToast("浏览器原生识别启动失败，请使用文字输入");
+      toast.error("浏览器原生识别启动失败，请使用文字输入");
     }
   }
 
@@ -521,12 +528,15 @@ export default function DrillRoom({
     <div
       className={
         embedded
-          ? "flex h-[640px] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-slate-50"
-          : "fixed inset-0 z-50 flex flex-col bg-slate-50"
+          ? "flex h-[70dvh] min-h-[480px] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-slate-50 sm:h-[640px]"
+          : "fixed inset-0 z-50 flex h-[100dvh] flex-col overflow-hidden bg-slate-50"
+      }
+      style={
+        !embedded && viewportHeight ? { height: viewportHeight } : undefined
       }
     >
       <header className="border-b border-slate-200 bg-white/90 backdrop-blur">
-        <div className="mx-auto flex w-full max-w-4xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
+        <div className="mx-auto flex w-full max-w-4xl items-center justify-between gap-3 px-3 py-2.5 sm:px-6 sm:py-3">
           <div className="flex min-w-0 items-center gap-3">
             {!embedded && (
               <button
@@ -560,7 +570,7 @@ export default function DrillRoom({
             )}
           </div>
         </div>
-        <div className="mx-auto flex w-full max-w-4xl items-center gap-1 px-4 pb-3 sm:px-6">
+        <div className="mx-auto flex w-full max-w-4xl items-center gap-1 px-3 pb-2.5 sm:px-6 sm:pb-3">
           {LEVELS.map((item, index) => (
             <div
               key={item}
@@ -585,10 +595,56 @@ export default function DrillRoom({
         </div>
       </header>
 
-      <div className="flex-1 overflow-y-auto">
-        <div className="mx-auto w-full max-w-4xl space-y-5 px-4 py-6 sm:px-6">
+      <div className="flex flex-1 overflow-hidden">
+        {!embedded && (
+          <aside className="hidden w-56 shrink-0 flex-col border-r border-slate-200 bg-white/60 p-4 lg:flex">
+            <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-slate-400">
+              当前靶点
+            </p>
+            <p className="mt-1 line-clamp-2 text-sm font-semibold text-slate-900">
+              {projectName}
+            </p>
+            <div className="mt-5 space-y-1">
+              {LEVELS.map((item, index) => {
+                const active = index === activeIndex;
+                const done = index < activeIndex;
+                return (
+                  <div
+                    key={item}
+                    className={`flex items-center gap-2 rounded-lg px-2 py-1.5 text-xs ${
+                      active
+                        ? "bg-slate-900 text-white"
+                        : done
+                          ? "text-emerald-700"
+                          : "text-slate-400"
+                    }`}
+                  >
+                    <span
+                      className={`flex h-5 w-5 items-center justify-center rounded-full text-[10px] font-semibold ${
+                        active
+                          ? "bg-white/15"
+                          : done
+                            ? "bg-emerald-100"
+                            : "bg-slate-100"
+                      }`}
+                    >
+                      {index + 1}
+                    </span>
+                    <span>{LEVEL_LABELS[index]}</span>
+                  </div>
+                );
+              })}
+            </div>
+            <div className="mt-auto rounded-xl bg-slate-50 p-3 text-[11px] leading-5 text-slate-400">
+              每次只回答一个问题；答不出会收到补给卡。
+            </div>
+          </aside>
+        )}
+
+        <div className="flex-1 overflow-y-auto">
+          <div className="mx-auto w-full max-w-4xl space-y-4 px-3 py-4 sm:space-y-5 sm:px-6 sm:py-6">
           <div className="rounded-2xl border border-slate-200 bg-white p-4 text-[13px] leading-6 text-slate-500">
-            <p className="font-medium text-slate-700">
+            <p className="break-words font-medium text-slate-700">
               正在拷打：{projectName}
             </p>
             <p className="mt-1">
@@ -619,11 +675,12 @@ export default function DrillRoom({
           )}
 
           <div ref={bottomRef} />
+          </div>
         </div>
       </div>
 
       <footer className="border-t border-slate-200 bg-white">
-        <div className="mx-auto w-full max-w-4xl px-4 py-3 sm:px-6">
+        <div className="mx-auto w-full max-w-4xl px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 sm:px-6">
           {ended ? (
             <div className="flex flex-col gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
               <p className="text-sm text-emerald-800">
@@ -661,7 +718,7 @@ export default function DrillRoom({
                   正在识别语音...
                 </div>
               )}
-              <div className="flex items-end gap-2">
+              <div className="flex items-end gap-1.5 sm:gap-2">
                 {canRecord && (
                   <button
                     type="button"
@@ -675,7 +732,7 @@ export default function DrillRoom({
                     aria-label={
                       recording || nativeListening ? "停止录音" : "开始录音"
                     }
-                    className={`flex h-[52px] w-[52px] shrink-0 items-center justify-center rounded-xl border transition disabled:cursor-not-allowed disabled:opacity-50 ${
+                    className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border transition disabled:cursor-not-allowed disabled:opacity-50 sm:h-[52px] sm:w-[52px] ${
                       recording || nativeListening
                         ? "animate-pulse border-rose-300 bg-rose-600 text-white shadow-lg shadow-rose-500/30"
                         : "border-slate-200 bg-white text-slate-500 hover:border-slate-300 hover:text-slate-900"
@@ -710,7 +767,7 @@ export default function DrillRoom({
                           ? "正在听你说，再次点击麦克风结束…"
                           : "先讲背景、动作和结果，再补充取舍与复盘…"
                   }
-                  className="max-h-40 min-h-[52px] flex-1 resize-none rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm leading-6 text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-emerald-400 focus:ring-4 focus:ring-emerald-500/10 disabled:bg-slate-50"
+                  className="max-h-40 min-h-[44px] flex-1 resize-none rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm leading-6 text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-emerald-400 focus:ring-4 focus:ring-emerald-500/10 disabled:bg-slate-50 sm:min-h-[52px] sm:py-3"
                 />
                 <button
                   type="button"
@@ -722,7 +779,7 @@ export default function DrillRoom({
                     recording ||
                     nativeListening
                   }
-                  className="flex h-[52px] shrink-0 items-center justify-center rounded-lg bg-slate-900 px-5 text-sm font-medium text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:bg-slate-300"
+                  className="flex h-11 shrink-0 items-center justify-center rounded-lg bg-slate-900 px-4 text-sm font-medium text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:bg-slate-300 sm:h-[52px] sm:px-5"
                 >
                   发送
                 </button>
@@ -741,12 +798,6 @@ export default function DrillRoom({
           </p>
         </div>
       </footer>
-
-      {voiceToast && (
-        <div className="fixed bottom-24 left-1/2 z-[60] -translate-x-1/2 rounded-full bg-rose-600 px-5 py-2.5 text-sm font-medium text-white shadow-lg">
-          {voiceToast}
-        </div>
-      )}
     </div>
   );
 }
@@ -754,7 +805,7 @@ export default function DrillRoom({
 function UserBubble({ text, voice }: { text: string; voice?: VoiceMeta }) {
   return (
     <div className="flex justify-end gap-3">
-      <div className="max-w-[85%] rounded-2xl rounded-tr-sm bg-slate-900 px-4 py-3 text-sm leading-7 text-white">
+      <div className="max-w-[85%] break-words rounded-2xl rounded-tr-sm bg-slate-900 px-4 py-3 text-sm leading-7 text-white">
         {text}
         {voice && (
           <p className="mt-1 text-[10px] font-medium text-white/60">
@@ -779,8 +830,8 @@ function AssistantTurn({ result }: { result: DrillResult }) {
         {result.evaluation && <EvaluationCard evaluation={result.evaluation} />}
         {result.supply_card && <SupplyCardView card={result.supply_card} />}
         {result.question && (
-          <div className="max-w-2xl rounded-2xl rounded-tl-sm border border-slate-200 bg-white px-4 py-3 text-sm leading-7 text-slate-800 shadow-sm">
-            {result.question}
+          <div className="max-w-[85%] break-words rounded-2xl rounded-tl-sm border border-slate-200 bg-white px-4 py-3 text-sm leading-7 text-slate-800 shadow-sm sm:max-w-2xl">
+            <TypewriterText text={result.question} />
           </div>
         )}
         {result.next_action === "重答本层" && (
@@ -789,7 +840,7 @@ function AssistantTurn({ result }: { result: DrillResult }) {
           </p>
         )}
         {result.is_passed && (
-          <div className="max-w-2xl rounded-2xl border border-emerald-300 bg-emerald-50 p-4">
+          <div className="max-w-[85%] rounded-2xl border border-emerald-300 bg-emerald-50 p-4 sm:max-w-2xl">
             <p className="text-sm font-semibold text-emerald-800">
               🎉 通关成功
             </p>
@@ -834,7 +885,7 @@ function EvaluationCard({ evaluation }: { evaluation: DrillEvaluation }) {
         };
 
   return (
-    <div className={`max-w-2xl rounded-xl border p-3.5 ${tone.card}`}>
+    <div className={`max-w-[85%] rounded-xl border p-3.5 sm:max-w-2xl ${tone.card}`}>
       <div className="flex items-center justify-between gap-3">
         <p className="text-xs font-semibold text-slate-700">本轮评分</p>
         <span
@@ -845,7 +896,7 @@ function EvaluationCard({ evaluation }: { evaluation: DrillEvaluation }) {
       </div>
 
       <div className="mt-2 flex items-end gap-1">
-        <span className={`text-3xl font-semibold ${tone.text}`}>
+        <span className={`text-2xl font-semibold sm:text-3xl ${tone.text}`}>
           {evaluation.total_score}
         </span>
         <span className="pb-1 text-xs text-slate-400">/ 25</span>
@@ -855,15 +906,15 @@ function EvaluationCard({ evaluation }: { evaluation: DrillEvaluation }) {
         {SCORE_LABELS.map(({ key, label }) => {
           const score = evaluation.scores?.[key] ?? 0;
           return (
-            <div key={key} className="flex items-center gap-2">
-              <span className="w-20 shrink-0 text-[11px] text-slate-500">
+            <div key={key} className="flex items-center gap-1.5 sm:gap-2">
+              <span className="w-16 shrink-0 text-[11px] text-slate-500 sm:w-20">
                 {label}
               </span>
               <div className="flex gap-1">
                 {[1, 2, 3, 4, 5].map((step) => (
                   <span
                     key={step}
-                    className={`h-1.5 w-5 rounded-full ${
+                    className={`h-1.5 w-4 rounded-full sm:w-5 ${
                       step <= score ? tone.dot : "bg-slate-200/80"
                     }`}
                   />
@@ -878,7 +929,7 @@ function EvaluationCard({ evaluation }: { evaluation: DrillEvaluation }) {
       </div>
 
       {evaluation.feedback && (
-        <p className="mt-3 text-[13px] leading-6 text-slate-600">
+        <p className="mt-3 break-words text-[13px] leading-6 text-slate-600">
           {evaluation.feedback}
         </p>
       )}
@@ -888,7 +939,7 @@ function EvaluationCard({ evaluation }: { evaluation: DrillEvaluation }) {
 
 function SupplyCardView({ card }: { card: DrillSupplyCard }) {
   return (
-    <div className="max-w-2xl rounded-2xl border border-amber-200 bg-amber-50 p-4">
+    <div className="max-w-[85%] rounded-2xl border border-amber-200 bg-amber-50 p-4 sm:max-w-2xl">
       <div className="flex items-center gap-2">
         <span className="flex h-6 w-6 items-center justify-center rounded-full bg-amber-400 text-[11px] font-bold text-white">
           补
@@ -937,8 +988,36 @@ function SupplyCardView({ card }: { card: DrillSupplyCard }) {
   );
 }
 
-function ThinkingBubble() {
+function TypewriterText({ text }: { text: string }) {
+  const [visible, setVisible] = useState(0);
+
+  useEffect(() => {
+    let index = 0;
+    let timer = 0;
+
+    const tick = () => {
+      index = Math.min(text.length, index + 2);
+      setVisible(index);
+      if (index < text.length) {
+        timer = window.setTimeout(tick, 16);
+      }
+    };
+
+    timer = window.setTimeout(tick, 16);
+    return () => window.clearTimeout(timer);
+  }, [text]);
+
   return (
+    <span>
+      {text.slice(0, visible)}
+      {visible < text.length && (
+        <span className="ml-0.5 inline-block h-4 w-[2px] animate-pulse bg-slate-400 align-middle" />
+      )}
+    </span>
+  );
+}
+
+function ThinkingBubble() {  return (
     <div className="flex gap-3">
       <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-900 text-[11px] font-semibold text-white">
         AI

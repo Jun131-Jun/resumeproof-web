@@ -3,6 +3,7 @@ import {
   createJsonCompletion,
   createLlmClient,
   extractJsonObject,
+  llmErrorResponse,
   resolveLlmConfig,
 } from "@/lib/llm-server";
 
@@ -140,13 +141,6 @@ export async function POST(request: Request) {
 
     return Response.json(result);
   } catch (error) {
-    console.error("[reverse] 大模型调用失败:", error);
-    return Response.json(
-      {
-        error:
-          "模型调用失败，请检查 API Key / Base URL / 模型名称配置",
-      },
-      { status: 502 },
-    );
+    return llmErrorResponse(error, "reverse");
   }
 }

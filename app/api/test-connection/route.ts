@@ -81,7 +81,7 @@ export async function POST(request: Request) {
 
     return Response.json(
       { ok: false, error: detail },
-      { status: 502 },
+      { status: 500 },
     );
   }
 }

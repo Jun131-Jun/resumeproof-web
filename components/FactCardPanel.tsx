@@ -2,7 +2,9 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Sparkles } from "lucide-react";
+import { toast } from "sonner";
 import { ensureLlmConfig } from "@/lib/llm-config";
+import { fetchJson } from "@/lib/fetch-json";
 import type {
   AtsResumeResult,
   FactCardFields,
@@ -42,16 +44,9 @@ export default function FactCardPanel({
   const [draft, setDraft] = useState("");
   const [atsLoading, setAtsLoading] = useState(false);
   const [atsResult, setAtsResult] = useState<AtsResumeResult | null>(null);
-  const [atsError, setAtsError] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const startedRef = useRef(false);
   const copyTimerRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    if (!atsError) return;
-    const timer = setTimeout(() => setAtsError(null), 4000);
-    return () => clearTimeout(timer);
-  }, [atsError]);
 
   useEffect(() => {
     return () => {
@@ -74,18 +69,12 @@ export default function FactCardPanel({
     setData(null);
 
     try {
-      const response = await fetch("/api/fact-card", {
+      const result = await fetchJson<FactCardResult>("/api/fact-card", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ projectText, llmConfig }),
       });
-      const json = await response.json();
-
-      if (!response.ok) {
-        throw new Error(json?.error ?? "事实卡生成失败，请稍后重试");
-      }
-
-      setData(json as FactCardResult);
+      setData(result);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "事实卡生成失败，请稍后重试",
@@ -122,52 +111,32 @@ export default function FactCardPanel({
     if (!data || loading || atsLoading) return;
 
     if (!jdText.trim()) {
-      setAtsError("缺少目标 JD，请重新分析后再试");
+      toast.error("缺少目标 JD，请重新分析后再试");
       return;
     }
 
     const llmConfig = ensureLlmConfig();
     if (!llmConfig) {
-      setAtsError("请先配置模型 API");
+      toast.error("请先配置模型 API");
       return;
     }
 
     setAtsLoading(true);
-    setAtsError(null);
     setAtsResult(null);
 
     try {
-      const response = await fetch("/api/generate-resume", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          factCardData: { project_name: projectName, ...data },
-          jdText,
-          llmConfig,
-        }),
-      });
-
-      let json: unknown;
-      try {
-        json = await response.json();
-      } catch {
-        setAtsError("生成失败，请检查模型配置或稍后重试");
-        return;
-      }
-
-      const payload =
-        typeof json === "object" && json !== null
-          ? (json as Record<string, unknown>)
-          : {};
-
-      if (!response.ok) {
-        setAtsError(
-          typeof payload.error === "string"
-            ? payload.error
-            : "生成失败，请检查模型配置或稍后重试",
-        );
-        return;
-      }
+      const payload = await fetchJson<Record<string, unknown>>(
+        "/api/generate-resume",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            factCardData: { project_name: projectName, ...data },
+            jdText,
+            llmConfig,
+          }),
+        },
+      );
 
       const bullets = Array.isArray(payload.project_bullets)
         ? payload.project_bullets.filter(
@@ -175,7 +144,7 @@ export default function FactCardPanel({
           )
         : [];
       if (bullets.length === 0) {
-        setAtsError("生成失败，请检查模型配置或稍后重试");
+        toast.error("生成失败，请检查模型配置或稍后重试");
         return;
       }
 
@@ -190,8 +159,12 @@ export default function FactCardPanel({
             ? payload.resume_summary
             : "",
       });
-    } catch {
-      setAtsError("生成失败，请检查模型配置或稍后重试");
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : "生成失败，请检查模型配置或稍后重试",
+      );
     } finally {
       setAtsLoading(false);
     }
@@ -209,7 +182,7 @@ export default function FactCardPanel({
         2000,
       );
     } catch {
-      setAtsError("复制失败，请手动选择文本");
+      toast.error("复制失败，请手动选择文本");
     }
   }
 
@@ -579,12 +552,6 @@ export default function FactCardPanel({
               </button>
             </div>
           </div>
-        </div>
-      )}
-
-      {atsError && (
-        <div className="fixed bottom-6 left-1/2 z-[70] -translate-x-1/2 rounded-full bg-rose-600 px-5 py-2.5 text-sm font-medium text-white shadow-lg">
-          {atsError}
         </div>
       )}
     </div>

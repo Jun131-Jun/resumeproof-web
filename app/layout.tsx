@@ -1,5 +1,7 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
+import { Toaster } from "sonner";
+import PageTransition from "@/components/PageTransition";
 import SiteNav from "@/components/SiteNav";
 import "./globals.css";
 
@@ -23,11 +25,17 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html
       lang="zh-CN"
-      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
+      className={`${geistSans.variable} ${geistMono.variable} h-full overflow-x-hidden antialiased`}
     >
-      <body className="flex min-h-full flex-col bg-slate-50 text-slate-900">
+      <body className="flex min-h-full flex-col overflow-x-hidden bg-slate-50 text-slate-900">
         <SiteNav />
-        <div className="flex flex-1 flex-col">{children}</div>
+        <PageTransition>{children}</PageTransition>
+        <Toaster
+          position="top-center"
+          richColors
+          closeButton
+          toastOptions={{ className: "rounded-xl" }}
+        />
       </body>
     </html>
   );

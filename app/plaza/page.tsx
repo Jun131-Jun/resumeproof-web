@@ -8,6 +8,8 @@ import {
   type FormEvent,
 } from "react";
 import { Plus } from "lucide-react";
+import { toast } from "sonner";
+import { Skeleton } from "@/components/ui/skeleton";
 import { supabase } from "@/lib/supabase";
 
 type Experience = {
@@ -55,7 +57,6 @@ export default function PlazaPage() {
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
   const [publishing, setPublishing] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
 
   const [company, setCompany] = useState("");
   const [position, setPosition] = useState("");
@@ -63,16 +64,10 @@ export default function PlazaPage() {
   const [content, setContent] = useState("");
   const [timelineStatus, setTimelineStatus] = useState(TIMELINE_OPTIONS[0]);
 
-  useEffect(() => {
-    if (!toast) return;
-    const timer = setTimeout(() => setToast(null), 4000);
-    return () => clearTimeout(timer);
-  }, [toast]);
-
   const loadExperiences = useCallback(async () => {
     if (!supabase) {
       setLoading(false);
-      setToast("数据加载失败");
+      toast.error("数据加载失败");
       return;
     }
 
@@ -84,7 +79,7 @@ export default function PlazaPage() {
       .order("created_at", { ascending: false });
 
     if (error) {
-      setToast("数据加载失败");
+      toast.error("数据加载失败");
     } else {
       setExperiences((data ?? []) as Experience[]);
     }
@@ -105,12 +100,12 @@ export default function PlazaPage() {
     if (publishing) return;
 
     if (!company.trim() || !position.trim() || !content.trim()) {
-      setToast("请填写公司、岗位和面经内容");
+      toast.error("请填写公司、岗位和面经内容");
       return;
     }
 
     if (!supabase) {
-      setToast("发布失败，请稍后重试");
+      toast.error("发布失败，请稍后重试");
       return;
     }
 
@@ -129,7 +124,7 @@ export default function PlazaPage() {
     setPublishing(false);
 
     if (error) {
-      setToast("发布失败，请稍后重试");
+      toast.error("发布失败，请稍后重试");
       return;
     }
 
@@ -139,18 +134,19 @@ export default function PlazaPage() {
     setContent("");
     setTimelineStatus(TIMELINE_OPTIONS[0]);
     setShowForm(false);
+    toast.success("发布成功，感谢分享");
     await loadExperiences();
   }
 
   return (
     <div className="flex-1 bg-slate-50">
-      <main className="mx-auto w-full max-w-6xl px-6 pb-16">
+      <main className="mx-auto w-full max-w-6xl px-4 pb-16 sm:px-6">
         <div className="flex flex-wrap items-end justify-between gap-4 pt-8">
           <div>
             <p className="text-xs font-medium tracking-widest text-emerald-600">
               面经广场
             </p>
-            <h1 className="mt-2 text-3xl font-semibold tracking-tight text-slate-900">
+            <h1 className="mt-2 text-2xl font-semibold tracking-tight text-slate-900 sm:text-3xl">
               看看大家都被问了什么
             </h1>
             <p className="mt-2 text-sm leading-6 text-slate-500">
@@ -256,26 +252,53 @@ export default function PlazaPage() {
 
         <section className="mt-8">
           {loading ? (
-            <div className={`${CARD} py-16 text-center`}>
-              <span className="mx-auto block h-6 w-6 animate-spin rounded-full border-2 border-slate-200 border-t-emerald-500" />
-              <p className="mt-3 text-sm text-slate-500">加载中...</p>
+            <div className="columns-1 gap-4 sm:columns-2 xl:columns-3">
+              {Array.from({ length: 6 }).map((_, index) => (
+                <div
+                  key={index}
+                  className="mb-4 break-inside-avoid rounded-xl border border-slate-200 bg-white p-5 shadow-sm"
+                >
+                  <div className="flex items-center justify-between">
+                    <Skeleton className="h-4 w-24" />
+                    <Skeleton className="h-5 w-16 rounded-full" />
+                  </div>
+                  <Skeleton className="mt-3 h-3 w-32" />
+                  <div className="mt-4 space-y-2">
+                    <Skeleton className="h-3 w-full" />
+                    <Skeleton className="h-3 w-11/12" />
+                    <Skeleton className="h-3 w-4/5" />
+                  </div>
+                </div>
+              ))}
             </div>
           ) : experiences.length === 0 ? (
-            <div className={`${CARD} py-16 text-center`}>
-              <p className="text-sm font-medium text-zinc-700">
+            <div className="rounded-2xl border border-dashed border-slate-300 bg-white/70 py-16 text-center">
+              <EmptyIllustration />
+              <p className="mt-5 text-sm font-semibold text-slate-800">
                 还没有面经，来发布第一条吧
               </p>
               <p className="mt-1 text-xs text-slate-400">
                 你的分享可能正好帮到一位正在准备面试的人
               </p>
+              <button
+                type="button"
+                onClick={() => setShowForm(true)}
+                className="mt-5 inline-flex h-10 items-center gap-2 rounded-lg bg-slate-900 px-5 text-sm font-medium text-white transition-colors hover:bg-slate-800"
+              >
+                <Plus className="h-4 w-4" />
+                发布第一条面经
+              </button>
             </div>
           ) : (
-            <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+            <div className="columns-1 gap-4 sm:columns-2 xl:columns-3">
               {experiences.map((experience) => (
-                <article key={experience.id} className={CARD}>
+                <article
+                  key={experience.id}
+                  className={`${CARD} mb-4 break-inside-avoid`}
+                >
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div>
-                      <h2 className="text-base font-semibold text-slate-900">
+                      <h2 className="break-words text-base font-semibold text-slate-900">
                         {experience.company}
                         <span className="ml-2 text-sm font-normal text-slate-500">
                           {experience.position}
@@ -298,7 +321,7 @@ export default function PlazaPage() {
                       </span>
                     </div>
                   </div>
-                  <p className="mt-4 whitespace-pre-wrap text-[13px] leading-7 text-slate-600">
+                  <p className="mt-4 whitespace-pre-wrap break-words text-[13px] leading-7 text-slate-600">
                     {experience.content}
                   </p>
                 </article>
@@ -307,12 +330,35 @@ export default function PlazaPage() {
           )}
         </section>
       </main>
-
-      {toast && (
-        <div className="fixed bottom-6 left-1/2 z-[60] -translate-x-1/2 rounded-full bg-rose-600 px-5 py-2.5 text-sm font-medium text-white shadow-lg">
-          {toast}
-        </div>
-      )}
     </div>
+  );
+}
+
+function EmptyIllustration() {
+  return (
+    <svg
+      aria-hidden
+      viewBox="0 0 200 120"
+      fill="none"
+      className="mx-auto h-28 w-44 text-slate-300"
+    >
+      <rect
+        x="40"
+        y="18"
+        width="120"
+        height="84"
+        rx="12"
+        stroke="currentColor"
+        strokeWidth="1.5"
+      />
+      <path
+        d="M58 38h84M58 54h60M58 70h72M58 86h40"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+      />
+      <circle cx="146" cy="96" r="14" fill="white" stroke="currentColor" strokeWidth="1.5" />
+      <path d="M146 90v12M140 96h12" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+    </svg>
   );
 }

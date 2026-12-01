@@ -1,7 +1,9 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
+import { toast } from "sonner";
 import { ensureLlmConfig } from "@/lib/llm-config";
+import { fetchJson } from "@/lib/fetch-json";
 import type { ReverseQuestion, ReverseResult } from "@/lib/types";
 
 const ROLE_OPTIONS = ["技术Leader", "HR", "高管", "未知"];
@@ -28,27 +30,20 @@ export default function ReversePanel({
   const [jdText, setJdText] = useState(initialJdText);
   const [result, setResult] = useState<ReverseResult | null>(null);
   const [loading, setLoading] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
-
-  useEffect(() => {
-    if (!toast) return;
-    const timer = setTimeout(() => setToast(null), 3200);
-    return () => clearTimeout(timer);
-  }, [toast]);
 
   async function handleGenerate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (loading) return;
 
     if (jdText.trim().length < 10) {
-      setToast("JD 太短，请补充后再试");
+      toast.error("JD 太短，请补充后再试");
       return;
     }
 
     const llmConfig = ensureLlmConfig();
     if (!llmConfig) {
-      setToast("请先配置模型 API");
+      toast.error("请先配置模型 API");
       return;
     }
 
@@ -56,45 +51,31 @@ export default function ReversePanel({
     setResult(null);
 
     try {
-      const response = await fetch("/api/reverse", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ jdText, projectInfo, interviewerRole: role, llmConfig }),
-      });
-
-      let data: unknown;
-      try {
-        data = await response.json();
-      } catch {
-        setToast("生成失败，请稍后重试");
-        return;
-      }
-
-      const payload =
-        typeof data === "object" && data !== null
-          ? (data as Record<string, unknown>)
-          : {};
-
-      if (!response.ok) {
-        setToast(
-          typeof payload.error === "string"
-            ? payload.error
-            : "生成失败，请稍后重试",
-        );
-        return;
-      }
+      const payload = await fetchJson<Record<string, unknown>>(
+        "/api/reverse",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            jdText,
+            projectInfo,
+            interviewerRole: role,
+            llmConfig,
+          }),
+        },
+      );
 
       const questions = Array.isArray(payload.questions)
         ? (payload.questions as ReverseQuestion[])
         : [];
       if (questions.length === 0) {
-        setToast("生成失败，请稍后重试");
+        toast.error("生成失败，请稍后重试");
         return;
       }
 
       setResult(payload as ReverseResult);
-    } catch {
-      setToast("生成失败，请稍后重试");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "生成失败，请稍后重试");
     } finally {
       setLoading(false);
     }
@@ -108,7 +89,7 @@ export default function ReversePanel({
         setCopiedIndex((current) => (current === index ? null : current));
       }, 1600);
     } catch {
-      setToast("复制失败，请手动选择文本");
+      toast.error("复制失败，请手动选择文本");
     }
   }
 
@@ -287,12 +268,6 @@ export default function ReversePanel({
           )}
         </div>
       </div>
-
-      {toast && (
-        <div className="fixed bottom-6 left-1/2 z-[60] -translate-x-1/2 rounded-full bg-rose-600 px-5 py-2.5 text-sm font-medium text-white shadow-lg">
-          {toast}
-        </div>
-      )}
     </div>
   );
 }
