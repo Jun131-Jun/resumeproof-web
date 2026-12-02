@@ -8,15 +8,10 @@ import {
   useSyncExternalStore,
 } from "react";
 import { ensureLlmConfig } from "@/lib/llm-config";
-import { fetchJson } from "@/lib/fetch-json";
+import { streamChatRequest } from "@/lib/stream-client";
 import { toast } from "sonner";
-import type {
-  DrillChatMessage,
-  DrillEvaluation,
-  DrillResult,
-  DrillScores,
-  DrillSupplyCard,
-} from "@/lib/types";
+import ChatMarkdown from "@/components/ChatMarkdown";
+import type { DrillChatMessage } from "@/lib/types";
 
 const LEVELS = ["L1", "L2", "L3", "L4", "L5", "L6", "L7"] as const;
 
@@ -30,19 +25,29 @@ const LEVEL_LABELS = [
   "元认知",
 ];
 
-const SCORE_LABELS: { key: keyof DrillScores; label: string }[] = [
-  { key: "structure", label: "结构完整性" },
-  { key: "evidence", label: "证据具体性" },
-  { key: "logic", label: "逻辑自洽性" },
-  { key: "relevance", label: "岗位相关性" },
-  { key: "depth", label: "追问纵深" },
-];
-
 type VoiceMeta = { duration: number; rate: number };
 
 type Entry =
   | { id: string; kind: "user"; text: string; voice?: VoiceMeta }
-  | { id: string; kind: "assistant"; result: DrillResult };
+  | {
+      id: string;
+      kind: "assistant";
+      text: string;
+      interrupted?: boolean;
+    };
+
+function nextLevel(current: string): string {
+  const index = LEVELS.findIndex((item) => item === current);
+  if (index === -1 || index >= LEVELS.length - 1) return current;
+  return LEVELS[index + 1];
+}
+
+function parseEvaluation(text: string): "🔴" | "🟡" | "🟢" | null {
+  const matches = [...text.matchAll(/\[评估:\s*(🔴|🟡|🟢)/g)];
+  const last = matches[matches.length - 1];
+  if (!last) return null;
+  return last[1] as "🔴" | "🟡" | "🟢";
+}
 
 let entrySeed = 0;
 
@@ -129,6 +134,7 @@ export default function DrillRoom({
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [streamingText, setStreamingText] = useState("");
   const [ended, setEnded] = useState(false);
   const [passed, setPassed] = useState(false);
   const [recording, setRecording] = useState(false);
@@ -159,6 +165,7 @@ export default function DrillRoom({
   const timerRef = useRef<number | null>(null);
   const startedAtRef = useRef(0);
   const speechRef = useRef<SpeechRecognitionLike | null>(null);
+  const streamTextRef = useRef("");
 
   useEffect(() => {
     const viewport = window.visualViewport;
@@ -201,6 +208,7 @@ export default function DrillRoom({
       const llmConfig = ensureLlmConfig();
       if (!llmConfig) {
         setError("请先配置模型 API");
+        toast.error("请先配置模型 API");
         return;
       }
 
@@ -214,44 +222,85 @@ export default function DrillRoom({
       setMessages(history);
       setLoading(true);
       setError(null);
+      setStreamingText("");
+      streamTextRef.current = "";
+
+      const requestBody = {
+        projectInfo,
+        messages: history,
+        currentLevel: levelToSend,
+        mode: trainingMode ? "training" : "practice",
+        llmConfig,
+      };
 
       try {
-        const result = await fetchJson<DrillResult>("/api/drill", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            projectInfo,
-            messages: history,
-            currentLevel: levelToSend,
-            mode: trainingMode ? "training" : "practice",
-            llmConfig,
-          }),
-        });
+        const fullText = await streamChatRequest(
+          "/api/drill",
+          requestBody,
+          (text) => {
+            streamTextRef.current = text;
+            setStreamingText(text);
+          },
+        );
+
+        if (!fullText.trim()) {
+          throw new Error("AI 没有返回内容，请重试");
+        }
+
         setMessages([
           ...history,
-          { role: "assistant", content: JSON.stringify(result) },
+          { role: "assistant", content: fullText },
         ]);
         setEntries((prev) => [
           ...prev,
-          { id: nextEntryId(), kind: "assistant", result },
+          { id: nextEntryId(), kind: "assistant", text: fullText },
         ]);
+        setStreamingText("");
+        streamTextRef.current = "";
 
-        if (result.next_action === "继续下一层" && result.current_level) {
-          setLevel(result.current_level);
-        }
-        if (result.is_passed) {
+        const evaluation = parseEvaluation(fullText);
+        const passedNow =
+          trainingMode && /\[通关:\s*true\]/i.test(fullText);
+
+        if (passedNow) {
           setPassed(true);
           setEnded(true);
           if (!passedNotifiedRef.current) {
             passedNotifiedRef.current = true;
             onPassed?.();
           }
-        }
-        if (result.next_action === "结束") {
+        } else if (evaluation === "🟢") {
+          const next = nextLevel(levelToSend);
+          if (next === levelToSend) {
+            setEnded(true);
+          } else {
+            setLevel(next);
+          }
+        } else if (levelToSend === "L7" && evaluation) {
           setEnded(true);
         }
       } catch (err) {
-        setError(err instanceof Error ? err.message : "请求失败，请稍后重试");
+        const partial = streamTextRef.current.trim();
+        if (partial) {
+          setEntries((prev) => [
+            ...prev,
+            {
+              id: nextEntryId(),
+              kind: "assistant",
+              text: partial,
+              interrupted: true,
+            },
+          ]);
+        }
+        setStreamingText("");
+        streamTextRef.current = "";
+
+        const message =
+          err instanceof Error
+            ? err.message
+            : "AI 服务响应超时，请检查网络或模型配置。";
+        setError(message);
+        toast.error(message);
       } finally {
         setLoading(false);
       }
@@ -275,8 +324,11 @@ export default function DrillRoom({
   }, [send, initialPrompt]);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [entries, loading]);
+    bottomRef.current?.scrollIntoView({
+      behavior: loading ? "auto" : "smooth",
+      block: "end",
+    });
+  }, [entries, loading, streamingText]);
 
   function fallbackToNative(message: string) {
     if (getSpeechRecognition()) {
@@ -662,11 +714,15 @@ export default function DrillRoom({
                 voice={entry.voice}
               />
             ) : (
-              <AssistantTurn key={entry.id} result={entry.result} />
+              <AssistantBubble
+                key={entry.id}
+                text={entry.text}
+                interrupted={entry.interrupted}
+              />
             ),
           )}
 
-          {loading && <ThinkingBubble />}
+          {loading && <StreamingBubble text={streamingText} />}
 
           {error && (
             <p className="rounded-xl bg-rose-50 px-4 py-3 text-sm text-rose-600">
@@ -820,38 +876,23 @@ function UserBubble({ text, voice }: { text: string; voice?: VoiceMeta }) {
   );
 }
 
-function AssistantTurn({ result }: { result: DrillResult }) {
+function AssistantBubble({
+  text,
+  interrupted,
+}: {
+  text: string;
+  interrupted?: boolean;
+}) {
   return (
     <div className="flex gap-3">
       <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-900 text-[11px] font-semibold text-white">
         AI
       </div>
-      <div className="min-w-0 flex-1 space-y-3">
-        {result.evaluation && <EvaluationCard evaluation={result.evaluation} />}
-        {result.supply_card && <SupplyCardView card={result.supply_card} />}
-        {result.question && (
-          <div className="max-w-[85%] break-words rounded-2xl rounded-tl-sm border border-slate-200 bg-white px-4 py-3 text-sm leading-7 text-slate-800 shadow-sm sm:max-w-2xl">
-            <TypewriterText text={result.question} />
-          </div>
-        )}
-        {result.next_action === "重答本层" && (
-          <p className="text-[11px] font-medium text-amber-600">
-            本层未通过，请参考补给卡后重新回答。
-          </p>
-        )}
-        {result.is_passed && (
-          <div className="max-w-[85%] rounded-2xl border border-emerald-300 bg-emerald-50 p-4 sm:max-w-2xl">
-            <p className="text-sm font-semibold text-emerald-800">
-              🎉 通关成功
-            </p>
-            <p className="mt-1 text-[13px] leading-6 text-emerald-700">
-              你已成功掌握该项目，可以写入简历了。
-            </p>
-          </div>
-        )}
-        {result.next_action === "结束" && !result.is_passed && (
-          <p className="text-[11px] font-medium text-emerald-600">
-            七个层级全部完成，本轮拷打结束。
+      <div className="max-w-[85%] rounded-2xl rounded-tl-sm border border-slate-200 bg-white px-4 py-3 text-slate-800 shadow-sm sm:max-w-2xl">
+        <ChatMarkdown text={text} />
+        {interrupted && (
+          <p className="mt-2 text-[10px] font-medium text-amber-600">
+            流式回复中断，可以重试本次回答。
           </p>
         )}
       </div>
@@ -859,175 +900,37 @@ function AssistantTurn({ result }: { result: DrillResult }) {
   );
 }
 
-function EvaluationCard({ evaluation }: { evaluation: DrillEvaluation }) {
-  const tone = evaluation.color.includes("🟢")
-    ? {
-        card: "border-emerald-200 bg-emerald-50/70",
-        badge: "bg-emerald-100 text-emerald-700",
-        text: "text-emerald-600",
-        dot: "bg-emerald-500",
-        label: "已掌握",
-      }
-    : evaluation.color.includes("🟡")
-      ? {
-          card: "border-amber-200 bg-amber-50/70",
-          badge: "bg-amber-100 text-amber-700",
-          text: "text-amber-600",
-          dot: "bg-amber-400",
-          label: "半掌握",
-        }
-      : {
-          card: "border-rose-200 bg-rose-50/70",
-          badge: "bg-rose-100 text-rose-700",
-          text: "text-rose-600",
-          dot: "bg-rose-400",
-          label: "未掌握",
-        };
+function StreamingBubble({ text }: { text: string }) {
+  if (!text) return <ThinkingBubble />;
 
   return (
-    <div className={`max-w-[85%] rounded-xl border p-3.5 sm:max-w-2xl ${tone.card}`}>
-      <div className="flex items-center justify-between gap-3">
-        <p className="text-xs font-semibold text-slate-700">本轮评分</p>
-        <span
-          className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium ${tone.badge}`}
-        >
-          {evaluation.color} {tone.label}
-        </span>
-      </div>
-
-      <div className="mt-2 flex items-end gap-1">
-        <span className={`text-2xl font-semibold sm:text-3xl ${tone.text}`}>
-          {evaluation.total_score}
-        </span>
-        <span className="pb-1 text-xs text-slate-400">/ 25</span>
-      </div>
-
-      <div className="mt-3 space-y-2">
-        {SCORE_LABELS.map(({ key, label }) => {
-          const score = evaluation.scores?.[key] ?? 0;
-          return (
-            <div key={key} className="flex items-center gap-1.5 sm:gap-2">
-              <span className="w-16 shrink-0 text-[11px] text-slate-500 sm:w-20">
-                {label}
-              </span>
-              <div className="flex gap-1">
-                {[1, 2, 3, 4, 5].map((step) => (
-                  <span
-                    key={step}
-                    className={`h-1.5 w-4 rounded-full sm:w-5 ${
-                      step <= score ? tone.dot : "bg-slate-200/80"
-                    }`}
-                  />
-                ))}
-              </div>
-              <span className="text-[11px] tabular-nums text-slate-500">
-                {score}
-              </span>
-            </div>
-          );
-        })}
-      </div>
-
-      {evaluation.feedback && (
-        <p className="mt-3 break-words text-[13px] leading-6 text-slate-600">
-          {evaluation.feedback}
-        </p>
-      )}
-    </div>
-  );
-}
-
-function SupplyCardView({ card }: { card: DrillSupplyCard }) {
-  return (
-    <div className="max-w-[85%] rounded-2xl border border-amber-200 bg-amber-50 p-4 sm:max-w-2xl">
-      <div className="flex items-center gap-2">
-        <span className="flex h-6 w-6 items-center justify-center rounded-full bg-amber-400 text-[11px] font-bold text-white">
-          补
-        </span>
-        <p className="text-xs font-semibold text-amber-900">
-          补给卡 · 补齐后再答一次
-        </p>
-      </div>
-
-      <div className="mt-3 rounded-xl bg-white/70 p-3">
-        <p className="text-[11px] font-medium text-amber-800">答题骨架</p>
-        <p className="mt-1 text-[13px] leading-6 text-slate-700">
-          {card.skeleton}
-        </p>
-      </div>
-
-      <div className="mt-3 grid gap-3 sm:grid-cols-2">
-        <div>
-          <p className="text-[11px] font-medium text-emerald-700">得分点</p>
-          <ul className="mt-1 space-y-1">
-            {card.score_points.map((item) => (
-              <li
-                key={item}
-                className="text-[13px] leading-6 text-slate-600 before:mr-1.5 before:text-emerald-500 before:content-['·']"
-              >
-                {item}
-              </li>
-            ))}
-          </ul>
-        </div>
-        <div>
-          <p className="text-[11px] font-medium text-rose-600">扣分点</p>
-          <ul className="mt-1 space-y-1">
-            {card.deduct_points.map((item) => (
-              <li
-                key={item}
-                className="text-[13px] leading-6 text-slate-600 before:mr-1.5 before:text-rose-400 before:content-['·']"
-              >
-                {item}
-              </li>
-            ))}
-          </ul>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function TypewriterText({ text }: { text: string }) {
-  const [visible, setVisible] = useState(0);
-
-  useEffect(() => {
-    let index = 0;
-    let timer = 0;
-
-    const tick = () => {
-      index = Math.min(text.length, index + 2);
-      setVisible(index);
-      if (index < text.length) {
-        timer = window.setTimeout(tick, 16);
-      }
-    };
-
-    timer = window.setTimeout(tick, 16);
-    return () => window.clearTimeout(timer);
-  }, [text]);
-
-  return (
-    <span>
-      {text.slice(0, visible)}
-      {visible < text.length && (
-        <span className="ml-0.5 inline-block h-4 w-[2px] animate-pulse bg-slate-400 align-middle" />
-      )}
-    </span>
-  );
-}
-
-function ThinkingBubble() {  return (
     <div className="flex gap-3">
-      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-900 text-[11px] font-semibold text-white">
+      <div className="flex h-8 w-8 shrink-0 animate-pulse items-center justify-center rounded-full bg-slate-900 text-[11px] font-semibold text-white">
+        AI
+      </div>
+      <div className="max-w-[85%] rounded-2xl rounded-tl-sm border border-slate-200 bg-white px-4 py-3 text-slate-800 shadow-sm sm:max-w-2xl">
+        <ChatMarkdown text={text} streaming />
+        <p className="mt-2 flex items-center gap-1.5 text-[11px] text-slate-400">
+          <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
+          AI 正在输入...
+        </p>
+      </div>
+    </div>
+  );
+}
+
+function ThinkingBubble() {
+  return (
+    <div className="flex gap-3">
+      <div className="flex h-8 w-8 shrink-0 animate-pulse items-center justify-center rounded-full bg-slate-900 text-[11px] font-semibold text-white">
         AI
       </div>
       <div className="flex items-center gap-1.5 rounded-2xl rounded-tl-sm border border-slate-200 bg-white px-4 py-3 shadow-sm">
         <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-slate-300" />
         <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-slate-300 [animation-delay:-0.15s]" />
         <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-slate-300 [animation-delay:-0.3s]" />
-        <span className="ml-2 text-[11px] text-slate-400">
-          面试官正在思考…
+        <span className="ml-2 animate-pulse text-[11px] font-medium text-slate-500">
+          正在思考...
         </span>
       </div>
     </div>

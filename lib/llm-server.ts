@@ -147,3 +147,99 @@ export function llmErrorResponse(
 
   return Response.json({ error: message }, { status: 500 });
 }
+
+export type StreamPayload =
+  | { type: "delta"; text: string }
+  | { type: "done" }
+  | { type: "error"; error: string };
+
+/**
+ * 把 OpenAI 的流式响应转成 SSE：
+ * - delta：自然语言正文片段
+ * - done：正常结束
+ * - error：流式调用失败，前端可据此提示错误
+ */
+export function streamChatCompletion(
+  client: OpenAI,
+  options: {
+    model: string;
+    temperature: number;
+    messages: OpenAI.Chat.ChatCompletionMessageParam[];
+  },
+): ReadableStream<Uint8Array> {
+  const encoder = new TextEncoder();
+  let abortController: AbortController | null = null;
+  let closed = false;
+
+  return new ReadableStream<Uint8Array>({
+    async start(controller) {
+      abortController = new AbortController();
+      const send = (payload: StreamPayload) => {
+        if (closed) return;
+        try {
+          controller.enqueue(
+            encoder.encode(`data: ${JSON.stringify(payload)}\n\n`),
+          );
+        } catch {
+          // 客户端已断开，停止后续写入
+          closed = true;
+        }
+      };
+
+      try {
+        const stream = await client.chat.completions.create(
+          {
+            model: options.model,
+            temperature: options.temperature,
+            messages: options.messages,
+            stream: true,
+          },
+          { signal: abortController.signal },
+        );
+
+        for await (const chunk of stream) {
+          const text = chunk.choices[0]?.delta?.content ?? "";
+          if (text) send({ type: "delta", text });
+        }
+        send({ type: "done" });
+      } catch (error) {
+        if (!closed) {
+          console.error("[llm] 流式调用失败:", error);
+          const raw =
+            error instanceof Error
+              ? error.message
+              : "服务器处理超时或异常";
+          const message =
+            raw
+              .replace(/sk-[A-Za-z0-9_-]{8,}/g, "sk-***")
+              .trim()
+              .slice(0, 300) || "服务器处理超时或异常";
+          send({ type: "error", error: message });
+        }
+      } finally {
+        if (!closed) {
+          try {
+            controller.close();
+          } catch {
+            // controller 可能已经关闭
+          }
+        }
+      }
+    },
+    cancel() {
+      closed = true;
+      abortController?.abort();
+    },
+  });
+}
+
+export function sseResponse(stream: ReadableStream<Uint8Array>): Response {
+  return new Response(stream, {
+    headers: {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
+    },
+  });
+}

@@ -4,6 +4,8 @@ import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { motion } from "framer-motion";
+import { toast } from "sonner";
+import AnalyzingOverlay from "@/components/AnalyzingOverlay";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import {
@@ -13,11 +15,23 @@ import {
   TabsTrigger,
 } from "@/components/ui/tabs";
 import { fetchJson } from "@/lib/fetch-json";
+import { getErrorMessage } from "@/lib/error-message";
 import { clearJdDraft, getJdDraft } from "@/lib/jd-draft";
+import { getLocalUserId } from "@/lib/local-user";
 import { ensureLlmConfig } from "@/lib/llm-config";
+import { ANALYSIS_JSON_DELIMITER } from "@/lib/stream-protocol";
+import {
+  parseStreamJson,
+  splitStreamResult,
+  streamChatRequest,
+} from "@/lib/stream-client";
+import {
+  ANALYSIS_ID_KEY,
+  JD_KEY,
+  RESULT_KEY,
+} from "@/lib/storage-keys";
+import { getSupabaseClient, isSupabaseConfigured } from "@/lib/supabase";
 
-const RESULT_KEY = "resumeproof:result";
-const JD_KEY = "resumeproof:jd";
 const MAX_FILE_SIZE = 5 * 1024 * 1024;
 const ACCEPTED_FILES = ".pdf,.doc,.docx,.png,.jpg,.jpeg";
 
@@ -98,6 +112,7 @@ export default function Home() {
   const [jdFileError, setJdFileError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [streamText, setStreamText] = useState("");
 
   useEffect(() => {
     clearJdDraft();
@@ -177,6 +192,37 @@ export default function Home() {
     }
   }
 
+  async function persistAnalysis(result: unknown): Promise<string | null> {
+    if (!isSupabaseConfigured) return null;
+
+    try {
+      const { data, error } = await getSupabaseClient()
+        .from("analyses")
+        .insert([
+          {
+            user_id: getLocalUserId(),
+            jd_text: jd.trim(),
+            resume_text: resume.trim() || (resumeImage ? "[图片简历]" : ""),
+            result_json: result,
+          },
+        ])
+        .select("id")
+        .single();
+
+      if (error) throw error;
+      return typeof data?.id === "string" ? data.id : null;
+    } catch (err) {
+      console.error("[analyze] 保存分析记录失败:", err);
+      const message = getErrorMessage(err, "保存失败，请稍后重试");
+      toast.error(
+        message.includes("Could not find the table")
+          ? "数据表尚未创建，分析结果未保存到「我的工作区」"
+          : "分析已完成，但保存到「我的工作区」失败",
+      );
+      return null;
+    }
+  }
+
   async function handleAnalyze() {
     if (!canSubmit) return;
 
@@ -188,27 +234,78 @@ export default function Home() {
 
     setLoading(true);
     setError(null);
+    setStreamText("");
+
+    const requestBody = {
+      resume,
+      jd,
+      resumeImage: resumeImage?.base64,
+      resumeImageType: resumeImage?.mime,
+      jdImage: jdImage?.base64,
+      jdImageType: jdImage?.mime,
+      llmConfig,
+    };
 
     try {
-      const data = await fetchJson<unknown>("/api/analyze", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          resume,
-          jd,
-          resumeImage: resumeImage?.base64,
-          resumeImageType: resumeImage?.mime,
-          jdImage: jdImage?.base64,
-          jdImageType: jdImage?.mime,
-          llmConfig,
-        }),
-      });
+      let fullText = "";
+      try {
+        fullText = await streamChatRequest(
+          "/api/analyze",
+          requestBody,
+          (text) => {
+            setStreamText(
+              splitStreamResult(text, ANALYSIS_JSON_DELIMITER).text,
+            );
+          },
+        );
+      } catch (streamError) {
+        console.warn(
+          "[analyze] 流式输出失败，降级为普通请求:",
+          streamError,
+        );
+      }
+
+      let data: unknown = null;
+      const streamed = splitStreamResult(
+        fullText,
+        ANALYSIS_JSON_DELIMITER,
+      );
+      if (streamed.json) {
+        try {
+          data = parseStreamJson(streamed.json);
+        } catch (parseError) {
+          console.warn(
+            "[analyze] 流式 JSON 解析失败，降级为普通请求:",
+            parseError,
+          );
+        }
+      }
+
+      if (!data) {
+        data = await fetchJson<unknown>("/api/analyze", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ...requestBody, format: "json" }),
+        });
+      }
+
+      const analysisId = await persistAnalysis(data);
 
       sessionStorage.setItem(RESULT_KEY, JSON.stringify(data));
       sessionStorage.setItem(JD_KEY, jd);
+      if (analysisId) {
+        sessionStorage.setItem(ANALYSIS_ID_KEY, analysisId);
+      } else {
+        sessionStorage.removeItem(ANALYSIS_ID_KEY);
+      }
       router.push("/result");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "分析失败，请稍后重试");
+      const message =
+        err instanceof Error
+          ? err.message
+          : "AI 服务响应超时，请检查网络或模型配置。";
+      setError(message);
+      toast.error(message);
       setLoading(false);
     }
   }
@@ -342,6 +439,8 @@ export default function Home() {
       <footer className="border-t border-slate-200/70 py-6 text-center text-xs text-slate-400">
         ResumeProof · 让每一次投递更有把握
       </footer>
+
+      {loading && <AnalyzingOverlay streamText={streamText} />}
     </div>
   );
 }

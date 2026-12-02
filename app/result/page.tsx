@@ -1,8 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { useSyncExternalStore, useState } from "react";
+import { useEffect, useSyncExternalStore, useState } from "react";
 import { motion } from "framer-motion";
+import { toast } from "sonner";
 import CandidatesPanel from "@/components/CandidatesPanel";
 import DimensionRadar from "@/components/DimensionRadar";
 import DrillRoom from "@/components/DrillRoom";
@@ -11,14 +12,21 @@ import ProjectTrainingPanel from "@/components/ProjectTrainingPanel";
 import { Progress } from "@/components/ui/progress";
 import ReversePanel from "@/components/ReversePanel";
 import { DIMENSIONS } from "@/lib/dimensions";
+import { getErrorMessage } from "@/lib/error-message";
+import {
+  ANALYSIS_ID_KEY,
+  JD_KEY,
+  RESULT_KEY,
+} from "@/lib/storage-keys";
+import { getSupabaseClient, isSupabaseConfigured } from "@/lib/supabase";
 import type {
   AnalysisReport,
   CandidateProject,
+  FactCardRecord,
+  FactCardResult,
   ProjectEvaluation,
 } from "@/lib/types";
 
-const RESULT_KEY = "resumeproof:result";
-const JD_KEY = "resumeproof:jd";
 const CARD =
   "min-w-0 rounded-xl border border-slate-200 bg-white p-4 shadow-sm transition-all duration-200 hover:border-emerald-200/70 hover:shadow-[0_0_0_1px_rgba(16,185,129,0.12),0_18px_40px_-24px_rgba(15,23,42,0.3)] sm:p-6";
 
@@ -184,6 +192,52 @@ export default function ResultPage() {
     projectInfo: unknown;
     projectName: string;
   } | null>(null);
+  const [savedFactCards, setSavedFactCards] = useState<
+    Record<string, FactCardResult>
+  >({});
+  const [viewingFactCard, setViewingFactCard] = useState<{
+    projectName: string;
+    result: FactCardResult;
+  } | null>(null);
+
+  useEffect(() => {
+    const analysisId = sessionStorage.getItem(ANALYSIS_ID_KEY);
+    if (!analysisId || !isSupabaseConfigured) return;
+
+    let cancelled = false;
+    void (async () => {
+      try {
+        const { data, error } = await getSupabaseClient()
+          .from("fact_cards")
+          .select("id, analysis_id, project_name, fact_card_json, created_at")
+          .eq("analysis_id", analysisId)
+          .order("created_at", { ascending: false });
+        if (error) throw error;
+        if (cancelled) return;
+
+        const map: Record<string, FactCardResult> = {};
+        for (const row of (data ?? []) as FactCardRecord[]) {
+          if (!map[row.project_name]) {
+            map[row.project_name] = row.fact_card_json;
+          }
+        }
+        setSavedFactCards(map);
+      } catch (err) {
+        console.error("[result] 读取已保存事实卡失败:", err);
+        const message = getErrorMessage(
+          err,
+          "读取已保存的事实卡失败",
+        );
+        if (!cancelled && !message.includes("Could not find the table")) {
+          toast.error("读取已保存的事实卡失败，请稍后重试");
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   if (report === undefined) {
     return (
@@ -323,6 +377,16 @@ export default function ResultPage() {
                 <ProjectCard
                   key={`${project.project_name}-${index}`}
                   project={project}
+                  savedFactCard={savedFactCards[project.project_name]}
+                  onViewFactCard={() => {
+                    const saved = savedFactCards[project.project_name];
+                    if (saved) {
+                      setViewingFactCard({
+                        projectName: project.project_name,
+                        result: saved,
+                      });
+                    }
+                  }}
                   onFactCard={() =>
                     setFactCardTarget({
                       projectName: project.project_name,
@@ -418,10 +482,31 @@ export default function ResultPage() {
           projectName={factCardTarget.projectName}
           projectText={factCardTarget.projectText}
           jdText={factCardTarget.jdText}
+          onSaved={(result) => {
+            setSavedFactCards((prev) => ({
+              ...prev,
+              [factCardTarget.projectName]: result,
+            }));
+          }}
           onClose={() => setFactCardTarget(null)}
           onStartDrill={(factCard) => {
             const projectName = factCardTarget.projectName;
             setFactCardTarget(null);
+            setDrillTarget({ projectInfo: factCard, projectName });
+          }}
+        />
+      )}
+
+      {viewingFactCard && (
+        <FactCardPanel
+          projectName={viewingFactCard.projectName}
+          projectText=""
+          jdText={getJdText()}
+          initialData={viewingFactCard.result}
+          onClose={() => setViewingFactCard(null)}
+          onStartDrill={(factCard) => {
+            const projectName = viewingFactCard.projectName;
+            setViewingFactCard(null);
             setDrillTarget({ projectInfo: factCard, projectName });
           }}
         />
@@ -440,11 +525,15 @@ export default function ResultPage() {
 
 function ProjectCard({
   project,
+  savedFactCard,
+  onViewFactCard,
   onFactCard,
   onFindAlternatives,
   onDrill,
 }: {
   project: ProjectEvaluation;
+  savedFactCard?: FactCardResult;
+  onViewFactCard: () => void;
   onFactCard: () => void;
   onFindAlternatives: () => void;
   onDrill: () => void;
@@ -573,14 +662,25 @@ function ProjectCard({
               >
                 换一个项目
               </button>
-              <button
-                type="button"
-                onClick={onFactCard}
-                className="inline-flex h-10 items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50"
-              >
-                <FactCardIcon />
-                生成事实卡
-              </button>
+              {savedFactCard ? (
+                <button
+                  type="button"
+                  onClick={onViewFactCard}
+                  className="inline-flex h-10 items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 text-sm font-medium text-emerald-700 transition-colors hover:bg-emerald-100"
+                >
+                  <CheckIcon />
+                  已生成事实卡
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onFactCard}
+                  className="inline-flex h-10 items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50"
+                >
+                  <FactCardIcon />
+                  生成事实卡
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onDrill}
@@ -724,6 +824,23 @@ function CompassIcon() {
     >
       <circle cx="12" cy="12" r="9" />
       <path d="m15.5 8.5-2.2 5-5 2.2 2.2-5z" />
+    </svg>
+  );
+}
+
+function CheckIcon() {
+  return (
+    <svg
+      aria-hidden
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className="h-4 w-4"
+    >
+      <path d="M20 6 9 17l-5-5" />
     </svg>
   );
 }

@@ -12,7 +12,7 @@ export async function fetchJson<T>(
   try {
     response = await fetch(input, init);
   } catch {
-    throw new Error("接口超时或服务器异常，请稍后重试");
+    throw new Error("AI 服务响应超时，请检查网络或模型配置。");
   }
 
   const text = await response.text();
@@ -20,7 +20,7 @@ export async function fetchJson<T>(
   try {
     data = text ? JSON.parse(text) : {};
   } catch {
-    throw new Error("接口超时或服务器异常，请稍后重试");
+    throw new Error("AI 服务响应超时，请检查网络或模型配置。");
   }
 
   if (!response.ok) {

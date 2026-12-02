@@ -44,36 +44,6 @@ export type LlmConfig = {
   model: string;
 };
 
-export type DrillScores = {
-  structure: number;
-  evidence: number;
-  logic: number;
-  relevance: number;
-  depth: number;
-};
-
-export type DrillEvaluation = {
-  scores: DrillScores;
-  total_score: number;
-  color: string;
-  feedback: string;
-};
-
-export type DrillSupplyCard = {
-  skeleton: string;
-  score_points: string[];
-  deduct_points: string[];
-};
-
-export type DrillResult = {
-  current_level: string;
-  question: string;
-  evaluation: DrillEvaluation | null;
-  supply_card: DrillSupplyCard | null;
-  next_action: string;
-  is_passed?: boolean;
-};
-
 export type DrillChatMessage = {
   role: "user" | "assistant";
   content: string;
@@ -185,6 +155,13 @@ export type RefluxQuestion = {
   stuck_reason: string;
 };
 
+/** 真实面试复盘解析结果 */
+export type ReviewQuestion = {
+  question: string;
+  focus: string;
+  status: "🔴" | "🟡" | "🟢";
+};
+
 export type BankQuestion = RefluxQuestion & {
   id: string;
   company: string;
@@ -207,4 +184,23 @@ export type AtsResumeResult = {
   project_name: string;
   project_bullets: string[];
   resume_summary: string;
+};
+
+/** Supabase analyses 表记录 */
+export type AnalysisRecord = {
+  id: string;
+  user_id: string;
+  jd_text: string;
+  resume_text: string;
+  result_json: AnalysisReport;
+  created_at: string;
+};
+
+/** Supabase fact_cards 表记录 */
+export type FactCardRecord = {
+  id: string;
+  analysis_id: string;
+  project_name: string;
+  fact_card_json: FactCardResult;
+  created_at: string;
 };

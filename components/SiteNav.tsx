@@ -21,9 +21,24 @@ const NAV_ITEMS = [
     match: (pathname: string) => pathname === "/" || pathname === "/result",
   },
   {
+    href: "/workspace",
+    label: "我的工作区",
+    match: (pathname: string) => pathname.startsWith("/workspace"),
+  },
+  {
+    href: "/resume-builder",
+    label: "简历拼装",
+    match: (pathname: string) => pathname.startsWith("/resume-builder"),
+  },
+  {
     href: "/dashboard",
     label: "求职看板",
     match: (pathname: string) => pathname.startsWith("/dashboard"),
+  },
+  {
+    href: "/review",
+    label: "面试复盘",
+    match: (pathname: string) => pathname.startsWith("/review"),
   },
   {
     href: "/plaza",
@@ -70,7 +85,7 @@ export default function SiteNav() {
           </span>
         </Link>
 
-        <NavigationMenu className="hidden md:flex">
+        <NavigationMenu className="hidden lg:flex">
           <NavigationMenuList>
             {NAV_ITEMS.map((item) => {
               const active = item.match(pathname);
@@ -101,7 +116,7 @@ export default function SiteNav() {
             type="button"
             onClick={() => setMobileOpen(true)}
             aria-label="打开菜单"
-            className="flex h-9 w-9 items-center justify-center rounded-full border border-slate-200 bg-white/80 text-slate-600 transition hover:bg-slate-100 md:hidden"
+            className="flex h-9 w-9 items-center justify-center rounded-full border border-slate-200 bg-white/80 text-slate-600 transition hover:bg-slate-100 lg:hidden"
           >
             <Menu className="h-4 w-4" />
           </button>
@@ -111,7 +126,7 @@ export default function SiteNav() {
       <AnimatePresence>
         {mobileOpen && (
           <motion.div
-            className="fixed inset-0 z-[60] bg-slate-950/25 backdrop-blur-sm md:hidden"
+            className="fixed inset-0 z-[60] bg-slate-950/25 backdrop-blur-sm lg:hidden"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}

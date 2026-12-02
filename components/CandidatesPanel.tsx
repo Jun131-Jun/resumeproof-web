@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
 import { ensureLlmConfig } from "@/lib/llm-config";
 import { fetchJson } from "@/lib/fetch-json";
 import type { CandidateProject, CandidatesResult } from "@/lib/types";
@@ -91,9 +92,12 @@ export default function CandidatesPanel({
         setCandidates(result.candidates);
         rejectedRef.current = rejectedList;
       } catch (err) {
-        setError(
-          err instanceof Error ? err.message : "候选项目生成失败，请稍后重试",
-        );
+        const message =
+          err instanceof Error
+            ? err.message
+            : "AI 服务响应超时，请检查网络或模型配置。";
+        setError(message);
+        toast.error(message);
       } finally {
         setLoading(false);
       }

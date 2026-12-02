@@ -718,9 +718,12 @@ function DiagnosisModal({
 
       setReport(diagnosis);
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "诊断报告生成失败，请稍后重试",
-      );
+      const message =
+        err instanceof Error
+          ? err.message
+          : "AI 服务响应超时，请检查网络或模型配置。";
+      setError(message);
+      toast.error(message);
     } finally {
       setLoading(false);
     }

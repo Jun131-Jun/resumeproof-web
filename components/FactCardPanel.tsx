@@ -1,10 +1,22 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Sparkles } from "lucide-react";
+import {
+  ChevronDown,
+  Download,
+  FileText,
+  Image as ImageIcon,
+  Sparkles,
+} from "lucide-react";
 import { toast } from "sonner";
 import { ensureLlmConfig } from "@/lib/llm-config";
 import { fetchJson } from "@/lib/fetch-json";
+import { Skeleton } from "@/components/ui/skeleton";
+import { getErrorMessage } from "@/lib/error-message";
+import { exportDOMToImage, exportDOMToPDF } from "@/lib/export-dom";
+import { saveAtsResume } from "@/lib/ats-storage";
+import { ANALYSIS_ID_KEY } from "@/lib/storage-keys";
+import { getSupabaseClient, isSupabaseConfigured } from "@/lib/supabase";
 import type {
   AtsResumeResult,
   FactCardFields,
@@ -26,16 +38,20 @@ export default function FactCardPanel({
   projectName,
   projectText,
   jdText,
+  initialData,
+  onSaved,
   onClose,
   onStartDrill,
 }: {
   projectName: string;
   projectText: string;
   jdText: string;
+  initialData?: FactCardResult | null;
+  onSaved?: (result: FactCardResult) => void;
   onClose: () => void;
   onStartDrill: (factCard: FactCardFields) => void;
 }) {
-  const [data, setData] = useState<FactCardResult | null>(null);
+  const [data, setData] = useState<FactCardResult | null>(initialData ?? null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [editingKey, setEditingKey] = useState<keyof FactCardFields | null>(
@@ -45,7 +61,10 @@ export default function FactCardPanel({
   const [atsLoading, setAtsLoading] = useState(false);
   const [atsResult, setAtsResult] = useState<AtsResumeResult | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const startedRef = useRef(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exporting, setExporting] = useState<"image" | "pdf" | null>(null);
+  const [atsExporting, setAtsExporting] = useState(false);
+  const startedRef = useRef(Boolean(initialData));
   const copyTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -55,6 +74,36 @@ export default function FactCardPanel({
       }
     };
   }, []);
+
+  const saveToWorkspace = useCallback(
+    async (result: FactCardResult) => {
+      const analysisId = sessionStorage.getItem(ANALYSIS_ID_KEY);
+      if (!analysisId || !isSupabaseConfigured) return;
+
+      try {
+        const { error } = await getSupabaseClient()
+          .from("fact_cards")
+          .insert([
+            {
+              analysis_id: analysisId,
+              project_name: projectName,
+              fact_card_json: result,
+            },
+          ]);
+        if (error) throw error;
+        onSaved?.(result);
+      } catch (err) {
+        console.error("[fact-card] 保存事实卡失败:", err);
+        const message = getErrorMessage(err, "保存失败，请稍后重试");
+        toast.error(
+          message.includes("Could not find the table")
+            ? "数据表尚未创建，事实卡未保存到工作区"
+            : "事实卡已生成，但保存到工作区失败",
+        );
+      }
+    },
+    [onSaved, projectName],
+  );
 
   const load = useCallback(async () => {
     const llmConfig = ensureLlmConfig();
@@ -75,14 +124,18 @@ export default function FactCardPanel({
         body: JSON.stringify({ projectText, llmConfig }),
       });
       setData(result);
+      void saveToWorkspace(result);
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "事实卡生成失败，请稍后重试",
-      );
+      const message =
+        err instanceof Error
+          ? err.message
+          : "AI 服务响应超时，请检查网络或模型配置。";
+      setError(message);
+      toast.error(message);
     } finally {
       setLoading(false);
     }
-  }, [projectText]);
+  }, [projectText, saveToWorkspace]);
 
   useEffect(() => {
     if (startedRef.current) return;
@@ -148,7 +201,7 @@ export default function FactCardPanel({
         return;
       }
 
-      setAtsResult({
+      const nextAts: AtsResumeResult = {
         project_name:
           typeof payload.project_name === "string"
             ? payload.project_name
@@ -158,7 +211,13 @@ export default function FactCardPanel({
           typeof payload.resume_summary === "string"
             ? payload.resume_summary
             : "",
-      });
+      };
+      setAtsResult(nextAts);
+
+      const analysisId = sessionStorage.getItem(ANALYSIS_ID_KEY);
+      if (analysisId) {
+        saveAtsResume(analysisId, nextAts);
+      }
     } catch (err) {
       toast.error(
         err instanceof Error
@@ -186,6 +245,49 @@ export default function FactCardPanel({
     }
   }
 
+  async function handleExport(type: "image" | "pdf") {
+    if (!data || exporting) return;
+    setExportOpen(false);
+    setExporting(type);
+
+    const baseName = `${projectName || "项目"}-事实卡-ResumeProof`;
+    try {
+      if (type === "image") {
+        await exportDOMToImage("fact-card-export", baseName);
+        toast.success("图片已开始下载");
+      } else {
+        await exportDOMToPDF("fact-card-export", baseName);
+        toast.success("PDF 已开始下载");
+      }
+    } catch (err) {
+      console.error("[fact-card] 导出失败:", err);
+      toast.error(
+        err instanceof Error ? err.message : "导出失败，请稍后重试",
+      );
+    } finally {
+      setExporting(null);
+    }
+  }
+
+  async function handleExportAtsPdf() {
+    if (!atsResult || atsExporting) return;
+    setAtsExporting(true);
+    try {
+      await exportDOMToPDF(
+        "ats-resume-export",
+        `${atsResult.project_name || projectName}-ATS简历-ResumeProof`,
+      );
+      toast.success("PDF 已开始下载");
+    } catch (err) {
+      console.error("[ats] 导出 PDF 失败:", err);
+      toast.error(
+        err instanceof Error ? err.message : "导出失败，请稍后重试",
+      );
+    } finally {
+      setAtsExporting(false);
+    }
+  }
+
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-slate-50">
       <header className="border-b border-zinc-200 bg-white/90 backdrop-blur">
@@ -209,10 +311,63 @@ export default function FactCardPanel({
             </div>
           </div>
           <div className="flex items-center gap-2">
+            {initialData && (
+              <span className="hidden rounded-full bg-emerald-50 px-3 py-1 text-[11px] font-medium text-emerald-700 ring-1 ring-emerald-200 sm:inline">
+                已保存
+              </span>
+            )}
             {data && pendingCount > 0 && (
               <span className="rounded-full bg-amber-50 px-3 py-1 text-[11px] font-medium text-amber-700 ring-1 ring-amber-200">
                 {pendingCount} 项待确认
               </span>
+            )}
+            {data && !loading && (
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setExportOpen((open) => !open)}
+                  disabled={exporting !== null || editingKey !== null}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3.5 text-xs font-medium text-slate-700 transition hover:border-slate-300 hover:bg-slate-50 disabled:cursor-not-allowed disabled:text-slate-300"
+                >
+                  {exporting ? "导出中..." : (
+                    <>
+                      <span>📥</span>
+                      <span className="hidden sm:inline">导出/分享</span>
+                      <span className="sm:hidden">导出</span>
+                      <ChevronDown className="h-3.5 w-3.5" />
+                    </>
+                  )}
+                </button>
+
+                {exportOpen && (
+                  <>
+                    <button
+                      type="button"
+                      aria-label="关闭导出菜单"
+                      onClick={() => setExportOpen(false)}
+                      className="fixed inset-0 z-10 cursor-default"
+                    />
+                    <div className="absolute right-0 top-full z-20 mt-2 w-44 overflow-hidden rounded-xl border border-slate-200 bg-white p-1 shadow-xl">
+                      <button
+                        type="button"
+                        onClick={() => void handleExport("image")}
+                        className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-xs font-medium text-slate-700 transition hover:bg-slate-50"
+                      >
+                        <ImageIcon className="h-4 w-4 text-emerald-600" />
+                        导出为图片
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleExport("pdf")}
+                        className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-xs font-medium text-slate-700 transition hover:bg-slate-50"
+                      >
+                        <FileText className="h-4 w-4 text-rose-500" />
+                        导出为 PDF
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
             )}
             <button
               type="button"
@@ -228,14 +383,49 @@ export default function FactCardPanel({
       <div className="flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-4xl space-y-5 px-4 py-6 sm:px-6">
           {loading && (
-            <div className="rounded-2xl border border-zinc-200 bg-white p-8 text-center">
-              <span className="mx-auto block h-6 w-6 animate-spin rounded-full border-2 border-zinc-200 border-t-emerald-500" />
-              <p className="mt-3 text-sm text-zinc-500">
-                正在重建项目事实卡…
-              </p>
-              <p className="mt-1 text-[11px] text-zinc-400">
-                正在核对业务背景、角色边界与指标口径
-              </p>
+            <div className="space-y-5">
+              <div className="flex items-center gap-2">
+                <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-500" />
+                <p className="text-[13px] leading-6 text-slate-500">
+                  正在重建项目事实卡，核对业务背景、角色边界与指标口径…
+                </p>
+              </div>
+
+              <section>
+                <div className="flex items-end justify-between">
+                  <Skeleton className="h-4 w-28" />
+                  <Skeleton className="h-3 w-16" />
+                </div>
+                <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                  {FACT_FIELDS.map((field) => (
+                    <div
+                      key={field.key}
+                      className="rounded-2xl border border-zinc-200 bg-white p-4"
+                    >
+                      <div className="flex items-center justify-between">
+                        <Skeleton className="h-3 w-16" />
+                        <Skeleton className="h-3 w-3 rounded-full" />
+                      </div>
+                      <div className="mt-3 space-y-2">
+                        <Skeleton className="h-3 w-full" />
+                        <Skeleton className="h-3 w-4/5" />
+                        <Skeleton className="h-3 w-2/3" />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </section>
+
+              <section className="rounded-2xl border border-zinc-200 bg-white p-4">
+                <div className="flex items-center gap-2">
+                  <Skeleton className="h-6 w-6 rounded-full" />
+                  <Skeleton className="h-4 w-24" />
+                </div>
+                <div className="mt-3 space-y-2">
+                  <Skeleton className="h-3 w-full" />
+                  <Skeleton className="h-3 w-11/12" />
+                </div>
+              </section>
             </div>
           )}
 
@@ -267,8 +457,31 @@ export default function FactCardPanel({
           )}
 
           {data && !loading && (
-            <>
-              <p className="text-[13px] leading-6 text-zinc-500">
+            <div
+              id="fact-card-export"
+              className="space-y-5 rounded-2xl border border-slate-200 bg-white p-4 sm:p-6"
+            >
+              <div className="flex items-start justify-between gap-4 border-b border-slate-200 pb-4">
+                <div className="min-w-0">
+                  <p className="text-[10px] font-semibold tracking-[0.2em] text-emerald-600">
+                    RESUMEPROOF · FACT CARD
+                  </p>
+                  <h1 className="mt-1 text-xl font-semibold tracking-tight text-slate-900">
+                    项目事实卡
+                  </h1>
+                  <p className="mt-1 break-words text-sm text-slate-500">
+                    {projectName}
+                  </p>
+                </div>
+                <span className="shrink-0 rounded-full bg-slate-100 px-3 py-1 text-[11px] font-medium text-slate-600">
+                  {8 - pendingCount} / 8 已确认
+                </span>
+              </div>
+
+              <p
+                data-html2canvas-ignore="true"
+                className="text-[13px] leading-6 text-zinc-500"
+              >
                 黄色字段表示信息不足，需要你确认或补充；点击字段右上角的铅笔即可直接修正。确认后的内容会作为拷打室的唯一项目依据。
               </p>
 
@@ -400,7 +613,7 @@ export default function FactCardPanel({
                   )}
                 </div>
               </section>
-            </>
+            </div>
           )}
         </div>
       </div>
@@ -542,7 +755,16 @@ export default function FactCardPanel({
               </div>
             </div>
 
-            <div className="flex justify-end border-t border-zinc-100 px-5 py-3">
+            <div className="flex flex-wrap items-center justify-end gap-2 border-t border-zinc-100 px-5 py-3">
+              <button
+                type="button"
+                onClick={() => void handleExportAtsPdf()}
+                disabled={atsExporting}
+                className="inline-flex h-9 items-center gap-1.5 rounded-full border border-slate-200 bg-white px-4 text-xs font-medium text-slate-700 transition hover:border-slate-300 hover:bg-slate-50 disabled:cursor-not-allowed disabled:text-slate-300"
+              >
+                <Download className="h-3.5 w-3.5" />
+                {atsExporting ? "导出中..." : "导出简历片段 PDF"}
+              </button>
               <button
                 type="button"
                 onClick={() => setAtsResult(null)}
@@ -552,6 +774,49 @@ export default function FactCardPanel({
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {atsResult && (
+        <div
+          id="ats-resume-export"
+          aria-hidden="true"
+          className="pointer-events-none fixed left-[-10000px] top-0 w-[794px] bg-white px-12 py-10 text-slate-900"
+        >
+          <header className="border-b-2 border-slate-900 pb-4">
+            <p className="text-[10px] font-semibold uppercase tracking-[0.24em] text-slate-500">
+              ResumeProof · ATS Resume
+            </p>
+            <h1 className="mt-2 text-2xl font-bold tracking-tight text-slate-900">
+              {atsResult.project_name}
+            </h1>
+          </header>
+
+          <section className="mt-6">
+            <h2 className="text-[13px] font-bold tracking-wide text-slate-900">
+              个人优势总结
+            </h2>
+            <p className="mt-2 whitespace-pre-wrap text-[13px] leading-7 text-slate-700">
+              {atsResult.resume_summary || "暂无总结"}
+            </p>
+          </section>
+
+          <section className="mt-6">
+            <h2 className="text-[13px] font-bold tracking-wide text-slate-900">
+              项目经历
+            </h2>
+            <ul className="mt-3 space-y-2.5">
+              {atsResult.project_bullets.map((bullet, index) => (
+                <li
+                  key={`export-${bullet}-${index}`}
+                  className="flex gap-3 text-[13px] leading-7 text-slate-700"
+                >
+                  <span className="mt-[9px] h-1.5 w-1.5 shrink-0 rounded-full bg-slate-900" />
+                  <span className="min-w-0 break-words">{bullet}</span>
+                </li>
+              ))}
+            </ul>
+          </section>
         </div>
       )}
     </div>
@@ -597,6 +862,7 @@ function FactField({
         {!editing && (
           <button
             type="button"
+            data-html2canvas-ignore="true"
             onClick={onEdit}
             aria-label={`编辑${label}`}
             className="text-zinc-300 transition hover:text-zinc-600"

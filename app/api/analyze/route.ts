@@ -1,18 +1,21 @@
 import type OpenAI from "openai";
 import type { AnalysisReport, LlmConfig } from "@/lib/types";
+import { ANALYSIS_JSON_DELIMITER } from "@/lib/stream-protocol";
 import {
   createJsonCompletion,
   createLlmClient,
   extractJsonObject,
   llmErrorResponse,
   resolveLlmConfig,
+  sseResponse,
+  streamChatCompletion,
 } from "@/lib/llm-server";
 
 // ============================================================================
 // ★ 七维简历评估 System Prompt
 //   如需调整评分规则，直接修改下面这段模板字符串即可。
 // ============================================================================
-const SYSTEM_PROMPT = `
+const ANALYSIS_RULES = `
 你是一个资深的互联网技术面试官和简历评估专家。你的任务是分析用户提供的【简历】和【目标 JD】，基于固定的七维模型进行深度匹配分析。
 
 请严格遵循以下分析逻辑：
@@ -26,11 +29,9 @@ const SYSTEM_PROMPT = `
 状态映射：≥75% 为“可主推”，55%-74% 为“补深”，<55% 为“换项目”。（注意：任两维≤2分降一级；技术选型或可迁移性≤2分直接判“换项目”）。
 
 触发器判定：检查是否命中“项目与JD不匹配”、“做过但讲不清”等风险。
+`.trim();
 
-【极其重要的输出约束】
-你必须且只能输出一个合法的 JSON 对象。不要包含任何 Markdown 格式的代码块符号（如 \`\`\`json ），不要包含任何解释性文字。返回的 JSON 必须完全符合以下结构：
-
-{
+const ANALYSIS_JSON_SCHEMA = `{
 "jd_analysis": {
 "core_abilities": ["能力1", "能力2"],
 "tech_stack": ["技术1", "技术2"],
@@ -69,8 +70,26 @@ const SYSTEM_PROMPT = `
 "action": "优先补深该项目",
 "summary": "整体评估总结..."
 }
-}
-`.trim();
+}`;
+
+const JSON_SYSTEM_PROMPT = `${ANALYSIS_RULES}
+
+【极其重要的输出约束】
+你必须且只能输出一个合法的 JSON 对象。不要包含任何 Markdown 格式的代码块符号（如 \`\`\`json ），不要包含任何解释性文字。返回的 JSON 必须完全符合以下结构：
+
+${ANALYSIS_JSON_SCHEMA}`.trim();
+
+const STREAM_SYSTEM_PROMPT = `${ANALYSIS_RULES}
+
+【输出格式】
+先输出一段纯文本分析摘要，用 4-6 句话像面试官一样点评这份简历与 JD 的匹配情况，让用户边等边看。
+纯文本部分不要输出 JSON，不要使用 Markdown 语法，不要使用代码块。
+然后另起一行，只输出分隔符 ${ANALYSIS_JSON_DELIMITER}
+分隔符之后，输出一个严格合法的 JSON 对象，结构如下：
+
+${ANALYSIS_JSON_SCHEMA}
+
+JSON 之后不要再输出任何文字。`.trim();
 
 function asRecord(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null
@@ -169,7 +188,7 @@ async function analyzeWithLLM(
     messages: [
       {
         role: "system",
-        content: SYSTEM_PROMPT,
+        content: JSON_SYSTEM_PROMPT,
       },
       {
         role: "user",
@@ -237,15 +256,37 @@ export async function POST(request: Request) {
   }
   const llmConfig = resolved.config;
 
+  const format = body.format === "json" ? "json" : "stream";
+
+  if (format === "json") {
+    try {
+      const result = await analyzeWithLLM(
+        resume,
+        jd,
+        resumeImage,
+        jdImage,
+        llmConfig,
+      );
+      return Response.json(result);
+    } catch (error) {
+      return llmErrorResponse(error, "analyze");
+    }
+  }
+
   try {
-    const result = await analyzeWithLLM(
-      resume,
-      jd,
-      resumeImage,
-      jdImage,
-      llmConfig,
-    );
-    return Response.json(result);
+    const client = createLlmClient(llmConfig);
+    const stream = streamChatCompletion(client, {
+      model: llmConfig.model,
+      temperature: 0.2,
+      messages: [
+        { role: "system", content: STREAM_SYSTEM_PROMPT },
+        {
+          role: "user",
+          content: buildUserContent(resume, jd, resumeImage, jdImage),
+        },
+      ],
+    });
+    return sseResponse(stream);
   } catch (error) {
     return llmErrorResponse(error, "analyze");
   }
