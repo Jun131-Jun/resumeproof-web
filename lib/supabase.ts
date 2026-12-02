@@ -26,6 +26,3 @@ export function getSupabaseClient(): SupabaseClient {
   }
   return client;
 }
-
-/** 兼容可能存在的模块级导入；未配置时为 null */
-export const supabase = isSupabaseConfigured ? getSupabaseClient() : null;
