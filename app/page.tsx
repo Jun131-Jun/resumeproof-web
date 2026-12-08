@@ -49,13 +49,56 @@ type ImageAttachment = {
   compressedSize?: number;
 };
 
+function isPdfWorkerError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /worker|module|fetch|import|dynamically/i.test(message);
+}
+
 async function extractPdfText(file: File): Promise<string> {
   const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
-  pdfjs.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
+  const version = pdfjs.version;
+  const workerUrls =
+    process.env.NODE_ENV === "production"
+      ? [
+          `/_next/static/pdf.worker.min.mjs?v=${version}`,
+          `/_next/static/pdf.worker.min.js?v=${version}`,
+          `/pdf.worker.min.mjs?v=${version}`,
+        ]
+      : [`/pdf.worker.min.mjs?v=${version}`];
 
-  const data = new Uint8Array(await file.arrayBuffer());
-  const loadingTask = pdfjs.getDocument({ data });
-  const pdf = await loadingTask.promise;
+  const buffer = await file.arrayBuffer();
+  let pdf: Awaited<
+    ReturnType<typeof pdfjs.getDocument>["promise"]
+  > | null = null;
+  let loadingTask: ReturnType<typeof pdfjs.getDocument> | null = null;
+  let lastError: unknown = null;
+
+  for (const workerSrc of workerUrls) {
+    pdfjs.GlobalWorkerOptions.workerSrc = workerSrc;
+    try {
+      loadingTask = pdfjs.getDocument({
+        // 每次重试复制一份数据，避免 worker 传输后 buffer 被 detach
+        data: new Uint8Array(buffer.slice(0)),
+      });
+      pdf = await loadingTask.promise;
+      console.info(`[pdf] worker 加载成功: ${workerSrc}`);
+      break;
+    } catch (error) {
+      lastError = error;
+      console.warn(`[pdf] worker 加载失败: ${workerSrc}`, error);
+      await loadingTask?.destroy().catch(() => {});
+      loadingTask = null;
+      if (!isPdfWorkerError(error)) {
+        throw error;
+      }
+    }
+  }
+
+  if (!pdf || !loadingTask) {
+    throw lastError instanceof Error
+      ? lastError
+      : new Error("PDF 解析失败，请重试。");
+  }
 
   try {
     const pages: string[] = [];
