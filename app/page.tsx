@@ -33,6 +33,9 @@ import {
 import { getSupabaseClient, isSupabaseConfigured } from "@/lib/supabase";
 
 const MAX_FILE_SIZE = 5 * 1024 * 1024;
+const MAX_IMAGE_WIDTH = 1200;
+const IMAGE_QUALITY = 0.8;
+const MAX_REQUEST_BODY_SIZE = 4 * 1024 * 1024;
 const ACCEPTED_FILES = ".pdf,.doc,.docx,.png,.jpg,.jpeg";
 
 type Side = "resume" | "jd";
@@ -42,6 +45,8 @@ type ImageAttachment = {
   mime: string;
   base64: string;
   previewUrl: string;
+  originalSize?: number;
+  compressedSize?: number;
 };
 
 async function extractPdfText(file: File): Promise<string> {
@@ -78,26 +83,96 @@ async function extractDocxText(file: File): Promise<string> {
   return result.value;
 }
 
-function readImageFile(file: File): Promise<ImageAttachment> {
+function readFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
-      const dataUrl = typeof reader.result === "string" ? reader.result : "";
-      const base64 = dataUrl.split(",")[1] ?? "";
-      if (!base64) {
+      const result = typeof reader.result === "string" ? reader.result : "";
+      if (!result) {
         reject(new Error("图片读取失败，请重试。"));
         return;
       }
-      resolve({
-        name: file.name,
-        mime: file.type || "image/jpeg",
-        base64,
-        previewUrl: dataUrl,
-      });
+      resolve(result);
     };
     reader.onerror = () => reject(new Error("图片读取失败，请重试。"));
     reader.readAsDataURL(file);
   });
+}
+
+function loadImageElement(dataUrl: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const image = new window.Image();
+    image.onload = () => resolve(image);
+    image.onerror = () =>
+      reject(new Error("图片解析失败，请换一张图片重试。"));
+    image.src = dataUrl;
+  });
+}
+
+async function compressImageFile(file: File): Promise<ImageAttachment> {
+  const sourceUrl = await readFileAsDataUrl(file);
+  const image = await loadImageElement(sourceUrl);
+  const scale = Math.min(
+    1,
+    MAX_IMAGE_WIDTH / Math.max(image.width, 1),
+  );
+  const width = Math.max(1, Math.round(image.width * scale));
+  const height = Math.max(1, Math.round(image.height * scale));
+
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext("2d");
+  if (!context) {
+    throw new Error("图片压缩失败，请重试。");
+  }
+
+  // 透明 PNG 转 JPEG 时铺白底，避免出现黑底
+  context.fillStyle = "#ffffff";
+  context.fillRect(0, 0, width, height);
+  context.drawImage(image, 0, 0, width, height);
+
+  const compressedUrl = canvas.toDataURL("image/jpeg", IMAGE_QUALITY);
+  const base64 = compressedUrl.split(",")[1] ?? "";
+  if (!base64) {
+    throw new Error("图片压缩失败，请重试。");
+  }
+
+  return {
+    name: file.name,
+    mime: "image/jpeg",
+    base64,
+    previewUrl: compressedUrl,
+    originalSize: file.size,
+    compressedSize: Math.round((base64.length * 3) / 4),
+  };
+}
+
+async function readImageFile(file: File): Promise<ImageAttachment> {
+  try {
+    const compressed = await compressImageFile(file);
+    const originalKb = Math.round(file.size / 1024);
+    const compressedKb = Math.round((compressed.base64.length * 3) / 4 / 1024);
+    console.info(
+      `[upload] 图片已压缩：${file.name}，${originalKb} KB → ${compressedKb} KB`,
+    );
+    return compressed;
+  } catch (error) {
+    console.warn("[upload] 图片压缩失败，回退原图:", error);
+    const dataUrl = await readFileAsDataUrl(file);
+    const base64 = dataUrl.split(",")[1] ?? "";
+    if (!base64) {
+      throw new Error("图片读取失败，请重试。");
+    }
+    return {
+      name: file.name,
+      mime: file.type || "image/jpeg",
+      base64,
+      previewUrl: dataUrl,
+      originalSize: file.size,
+      compressedSize: file.size,
+    };
+  }
 }
 
 export default function Home() {
@@ -136,6 +211,7 @@ export default function Home() {
     const extension = file.name.split(".").pop()?.toLowerCase() ?? "";
 
     if (["png", "jpg", "jpeg"].includes(extension)) {
+      setBusy(true);
       try {
         const image = await readImageFile(file);
         if (side === "resume") {
@@ -145,6 +221,8 @@ export default function Home() {
         }
       } catch (err) {
         setFileError(err instanceof Error ? err.message : "图片读取失败，请重试。");
+      } finally {
+        setBusy(false);
       }
       return;
     }
@@ -232,10 +310,6 @@ export default function Home() {
       return;
     }
 
-    setLoading(true);
-    setError(null);
-    setStreamText("");
-
     const requestBody = {
       resume,
       jd,
@@ -245,6 +319,23 @@ export default function Home() {
       jdImageType: jdImage?.mime,
       llmConfig,
     };
+
+    const payloadSize = new Blob([JSON.stringify(requestBody)]).size;
+    console.info(
+      `[analyze] 请求体大小：${(payloadSize / 1024 / 1024).toFixed(2)} MB`,
+    );
+    if (payloadSize > MAX_REQUEST_BODY_SIZE) {
+      const message = "上传的文件/图片过大，请压缩后重试";
+      setError(message);
+      toast.error(message);
+      return;
+    }
+
+    setLoading(true);
+    setError(null);
+    setStreamText("");
+
+    let streamError: unknown = null;
 
     try {
       let fullText = "";
@@ -258,10 +349,11 @@ export default function Home() {
             );
           },
         );
-      } catch (streamError) {
+      } catch (error) {
+        streamError = error;
         console.warn(
-          "[analyze] 流式输出失败，降级为普通请求:",
-          streamError,
+          "[analyze] 流式输出失败，尝试普通请求:",
+          error,
         );
       }
 
@@ -282,6 +374,11 @@ export default function Home() {
       }
 
       if (!data) {
+        const streamMessage =
+          streamError instanceof Error ? streamError.message : "";
+        if (streamMessage.includes("大模型接口调用失败")) {
+          throw streamError;
+        }
         data = await fetchJson<unknown>("/api/analyze", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -300,10 +397,14 @@ export default function Home() {
       }
       router.push("/result");
     } catch (err) {
-      const message =
+      console.error("[analyze] 分析失败:", err);
+      const rawMessage =
         err instanceof Error
           ? err.message
           : "AI 服务响应超时，请检查网络或模型配置。";
+      const message = rawMessage.startsWith("分析")
+        ? rawMessage
+        : `分析失败：${rawMessage}`;
       setError(message);
       toast.error(message);
       setLoading(false);
@@ -585,6 +686,11 @@ function InputPanel({
                   </p>
                   <p className="mt-0.5 text-[11px] text-emerald-700">
                     图片已上传，将自动识别
+                    {image.originalSize &&
+                    image.compressedSize &&
+                    image.originalSize > image.compressedSize
+                      ? ` · 已压缩至 ${Math.round(image.compressedSize / 1024)} KB`
+                      : ""}
                   </p>
                 </div>
                 <button

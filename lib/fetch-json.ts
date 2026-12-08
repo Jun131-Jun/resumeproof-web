@@ -11,8 +11,12 @@ export async function fetchJson<T>(
   let response: Response;
   try {
     response = await fetch(input, init);
-  } catch {
-    throw new Error("AI 服务响应超时，请检查网络或模型配置。");
+  } catch (error) {
+    const detail =
+      error instanceof Error && error.message
+        ? error.message
+        : "请检查网络连接";
+    throw new Error(`网络请求失败：${detail}`);
   }
 
   const text = await response.text();
@@ -20,6 +24,10 @@ export async function fetchJson<T>(
   try {
     data = text ? JSON.parse(text) : {};
   } catch {
+    if (!response.ok) {
+      const detail = text.slice(0, 240).trim() || "响应不是 JSON";
+      throw new Error(`接口返回 HTTP ${response.status}：${detail}`);
+    }
     throw new Error("AI 服务响应超时，请检查网络或模型配置。");
   }
 
@@ -30,7 +38,7 @@ export async function fetchJson<T>(
       typeof (data as { error?: unknown }).error === "string"
         ? (data as { error: string }).error
         : "请求失败，请稍后重试";
-    throw new Error(message);
+    throw new Error(`接口返回 HTTP ${response.status}：${message}`);
   }
 
   return data as T;

@@ -19,14 +19,22 @@ export async function streamChatRequest(
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
-  } catch {
-    throw new Error("AI 服务响应超时，请检查网络或模型配置。");
+  } catch (error) {
+    const detail =
+      error instanceof Error && error.message
+        ? error.message
+        : "请检查网络连接";
+    console.error("[stream] 请求失败:", url, error);
+    throw new Error(`网络请求失败：${detail}`);
   }
 
+  const contentType = response.headers.get("content-type") ?? "";
+
   if (!response.ok) {
-    let message = "请求失败，请稍后重试";
+    const text = await response.text().catch(() => "");
+    let message = "";
     try {
-      const data: unknown = await response.json();
+      const data: unknown = text ? JSON.parse(text) : null;
       if (
         typeof data === "object" &&
         data !== null &&
@@ -35,13 +43,38 @@ export async function streamChatRequest(
         message = (data as { error: string }).error;
       }
     } catch {
-      message = "AI 服务响应超时，请检查网络或模型配置。";
+      // 非 JSON 错误页，保留原始文本
     }
-    throw new Error(message);
+    const detail = (message || text.slice(0, 240)).trim();
+    console.error(
+      "[stream] HTTP 错误:",
+      url,
+      response.status,
+      detail || "(empty body)",
+    );
+    throw new Error(
+      `接口返回 HTTP ${response.status}${detail ? `：${detail}` : ""}`,
+    );
   }
 
   if (!response.body) {
     throw new Error("当前浏览器不支持流式响应，请更换浏览器后重试。");
+  }
+
+  if (contentType && !contentType.includes("text/event-stream")) {
+    const text = await response.text().catch(() => "");
+    console.error(
+      "[stream] 非流式响应:",
+      url,
+      response.status,
+      contentType,
+      text.slice(0, 240),
+    );
+    throw new Error(
+      `接口返回了非流式响应（HTTP ${response.status}${
+        contentType ? `，${contentType}` : ""
+      }）${text ? `：${text.slice(0, 240).trim()}` : ""}`,
+    );
   }
 
   const reader = response.body.getReader();

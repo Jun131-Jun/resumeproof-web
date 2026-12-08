@@ -5,11 +5,17 @@ import {
   createJsonCompletion,
   createLlmClient,
   extractJsonObject,
-  llmErrorResponse,
   resolveLlmConfig,
   sseResponse,
   streamChatCompletion,
 } from "@/lib/llm-server";
+
+const MODEL_ERROR_MESSAGE = "大模型接口调用失败，请检查密钥或网络";
+
+function analyzeModelError(error: unknown): Response {
+  console.error("[analyze] 大模型调用失败:", error);
+  return Response.json({ error: MODEL_ERROR_MESSAGE }, { status: 500 });
+}
 
 // ============================================================================
 // ★ 七维简历评估 System Prompt
@@ -180,7 +186,10 @@ async function analyzeWithLLM(
   jdImage: ImagePayload,
   llmConfig: LlmConfig,
 ): Promise<AnalysisReport> {
-  const client = createLlmClient(llmConfig);
+  const client = createLlmClient(llmConfig, {
+    timeout: 45_000,
+    maxRetries: 0,
+  });
 
   const completion = await createJsonCompletion(client, {
     model: llmConfig.model,
@@ -202,6 +211,14 @@ async function analyzeWithLLM(
 }
 
 export async function POST(request: Request) {
+  try {
+    return await handleAnalyze(request);
+  } catch (error) {
+    return analyzeModelError(error);
+  }
+}
+
+async function handleAnalyze(request: Request): Promise<Response> {
   let payload: unknown;
   try {
     payload = await request.json();
@@ -269,15 +286,19 @@ export async function POST(request: Request) {
       );
       return Response.json(result);
     } catch (error) {
-      return llmErrorResponse(error, "analyze");
+      return analyzeModelError(error);
     }
   }
 
   try {
-    const client = createLlmClient(llmConfig);
+    const client = createLlmClient(llmConfig, {
+      timeout: 45_000,
+      maxRetries: 0,
+    });
     const stream = streamChatCompletion(client, {
       model: llmConfig.model,
       temperature: 0.2,
+      errorMessage: MODEL_ERROR_MESSAGE,
       messages: [
         { role: "system", content: STREAM_SYSTEM_PROMPT },
         {
@@ -288,6 +309,6 @@ export async function POST(request: Request) {
     });
     return sseResponse(stream);
   } catch (error) {
-    return llmErrorResponse(error, "analyze");
+    return analyzeModelError(error);
   }
 }

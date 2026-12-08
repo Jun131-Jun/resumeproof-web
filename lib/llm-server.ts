@@ -48,12 +48,15 @@ export function resolveLlmConfig(value: unknown): LlmConfigResolution {
   return { config };
 }
 
-export function createLlmClient(config: LlmConfig): OpenAI {
+export function createLlmClient(
+  config: LlmConfig,
+  options: { timeout?: number; maxRetries?: number } = {},
+): OpenAI {
   return new OpenAI({
     apiKey: config.apiKey,
     baseURL: config.baseUrl,
-    timeout: 60_000,
-    maxRetries: 1,
+    timeout: options.timeout ?? 60_000,
+    maxRetries: options.maxRetries ?? 1,
   });
 }
 
@@ -165,6 +168,7 @@ export function streamChatCompletion(
     model: string;
     temperature: number;
     messages: OpenAI.Chat.ChatCompletionMessageParam[];
+    errorMessage?: string;
   },
 ): ReadableStream<Uint8Array> {
   const encoder = new TextEncoder();
@@ -210,10 +214,12 @@ export function streamChatCompletion(
               ? error.message
               : "服务器处理超时或异常";
           const message =
-            raw
+            options.errorMessage ??
+            (raw
               .replace(/sk-[A-Za-z0-9_-]{8,}/g, "sk-***")
               .trim()
-              .slice(0, 300) || "服务器处理超时或异常";
+              .slice(0, 300) ||
+              "服务器处理超时或异常");
           send({ type: "error", error: message });
         }
       } finally {
